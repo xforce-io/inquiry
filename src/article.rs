@@ -447,39 +447,34 @@ fn remove_rightmost_marker(text: &str, marker: &str) -> Option<String> {
     Some(format!("{}{}", &text[..start], &text[end..]))
 }
 fn strip_trailing_markers_not_in_source(article: &str, source: &str) -> String {
-    let mut text = article.trim().to_owned();
-    let mut source_body = source.trim().to_owned();
-    let terminator = text
-        .chars()
-        .last()
-        .filter(|ch| matches!(ch, '.' | '。' | '！' | '？' | '!' | '?'));
-    if terminator.is_some() {
-        text.pop();
-        text = text.trim_end().to_owned();
-    }
-    if source_body
-        .chars()
-        .last()
-        .is_some_and(|ch| matches!(ch, '.' | '。' | '！' | '？' | '!' | '?'))
-    {
-        source_body.pop();
-        source_body = source_body.trim_end().to_owned();
-    }
-    loop {
-        let markers = citation_markers(&text);
-        let Some(last) = markers.last() else {
+    let punctuation = ['.', '。', '！', '？', '!', '?'];
+    let article = article.trim();
+    let mut body = article
+        .strip_suffix(punctuation)
+        .unwrap_or(article)
+        .trim_end();
+    let suffix = &article[body.len()..];
+    let source = source.trim();
+    let source_body = source
+        .strip_suffix(punctuation)
+        .unwrap_or(source)
+        .trim_end();
+    while let Some(last) = citation_markers(body).last() {
+        let Some(rest) = body.strip_suffix(last.as_str()) else {
             break;
         };
-        if !text.ends_with(last.as_str()) || source_body.ends_with(last.as_str()) {
+        if source_body.ends_with(last.as_str()) {
             break;
         }
-        text.truncate(text.len() - last.len());
-        text = text.trim_end().to_owned();
+        body = rest.trim_end();
     }
-    if let Some(ch) = terminator {
-        text.push(ch);
-    }
-    text
+    // A space before punctuation can belong to the source or to an inserted marker.
+    let suffix = if source.ends_with(suffix) {
+        suffix
+    } else {
+        suffix.trim_start()
+    };
+    format!("{body}{suffix}")
 }
 fn strip_emphasis_markers(text: &str) -> String {
     let text = strip_paired(text, "**", false);
