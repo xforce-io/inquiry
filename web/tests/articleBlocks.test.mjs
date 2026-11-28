@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fencedBlock, listItem } from '../../work/verify/web-tests/articleBlocks.js';
+import { fencedBlock, listItem, nestedListStart } from '../../work/verify/web-tests/articleBlocks.js';
 
 test('diagram fences preserve newlines, indentation, pipes and citation-looking nodes', () => {
   const source = 'flowchart TB\n  A[1] -->|选择| B[对象]\n\n  B -.治理.-> C';
@@ -31,4 +31,12 @@ test('ordered list starts and nesting are distinct from numeric prose', () => {
   assert.deepEqual(listItem('2) 第二步'), { indent: 0, ordered: true, start: 2, text: '第二步' });
   assert.equal(listItem('2.1 架构'), null);
   assert.equal(listItem('2026年'), null);
+});
+
+test('blank lines before child lists preserve nesting without swallowing siblings or prose', () => {
+  assert.equal(nestedListStart(['1. 父项', '', '   - 子项', '', '2. 后项'], 1, 0), 2);
+  assert.equal(nestedListStart(['  - 父项', '', '    1. 子项'], 1, 2), 2);
+  assert.equal(nestedListStart(['- 父项', '', '- 后项'], 1, 0), null);
+  assert.equal(nestedListStart(['- 父项', '', '正文', '  - 不相连'], 1, 0), null);
+  assert.equal(nestedListStart(['- 父项', ''], 1, 0), null);
 });

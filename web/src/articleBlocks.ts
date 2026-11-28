@@ -15,3 +15,10 @@ export function listItem(line: string): { indent: number; ordered: boolean; star
   const ordered = /^\d/.test(match[2]);
   return { indent: match[1].length, ordered, start: ordered ? Number.parseInt(match[2], 10) : 1, text: match[3] };
 }
+
+export function nestedListStart(lines: string[], start: number, parentIndent: number): number | null {
+  let next = start;
+  while (next < lines.length && !lines[next].trim()) next += 1;
+  const item = next < lines.length ? listItem(lines[next]) : null;
+  return item && item.indent > parentIndent ? next : null;
+}

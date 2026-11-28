@@ -1,5 +1,5 @@
 import './style.css';
-import { fencedBlock, listItem } from './articleBlocks';
+import { fencedBlock, listItem, nestedListStart } from './articleBlocks';
 import { renderDiagram } from './articleDiagram';
 import { httpHref, splitInline } from './articleInline';
 import { finalArticleLabel, runStatusLabel } from './articleStatus';
@@ -117,7 +117,8 @@ function markdown(parent:HTMLElement,text:string,citations:Citation[],id:string,
     const li=element('li');const content=[current.text];i++;
     while(i<lines.length&&lines[i].trim()&&!listItem(lines[i])&&/^ +\S/.test(lines[i])&&!fencedBlock(lines,i)){content.push(lines[i].trim());i++;}
     inline(li,content.join(' '),citations,id,aliases);
-    if(i<lines.length&&(listItem(lines[i])?.indent??0)>item.indent){const nested=[];while(i<lines.length&&(!lines[i].trim()||/^ +/.test(lines[i]))){nested.push(lines[i].slice(item.indent+2));i++;}markdown(li,nested.join('\n'),citations,id,aliases);}
+    const childStart=nestedListStart(lines,i,item.indent);
+    if(childStart!==null){const nested=[];i=childStart;while(i<lines.length&&(!lines[i].trim()||(lines[i].match(/^ */)?.[0].length??0)>item.indent)){nested.push(lines[i].slice(item.indent+2));i++;}markdown(li,nested.join('\n'),citations,id,aliases);}
     list.append(li);
     let next=i;while(next<lines.length&&!lines[next].trim())next++;
     const following=next<lines.length?listItem(lines[next]):null;
