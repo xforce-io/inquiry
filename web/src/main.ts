@@ -1,4 +1,6 @@
 import './style.css';
+import { fencedBlock, listItem } from './articleBlocks';
+import { renderDiagram } from './articleDiagram';
 import { httpHref, splitInline } from './articleInline';
 import { finalArticleLabel, runStatusLabel } from './articleStatus';
 import { buildCitationAliases, resolveCitationIndex, type Citation, type Evidence } from './citationRefs';
@@ -90,11 +92,44 @@ function appendInline(parent:HTMLElement,pieces:ReturnType<typeof splitInline>,c
   }else parent.append(document.createTextNode(piece.marker));
  }
 }
-function markdown(parent:HTMLElement,text:string,citations:Citation[],id:string,aliases?:ReadonlyMap<string,number>){const lines=text.split('\n');let i=0;while(i<lines.length){const line=lines[i].trim();if(!line){i++;continue;}if(line.includes('|')&&i+1<lines.length&&/^\s*\|?\s*:?-{3}/.test(lines[i+1])){const table=element('table');const wrap=element('div','table-wrap');const cells=(s:string)=>s.trim().replace(/^\||\|$/g,'').split('|').map(s=>s.trim());const header=element('tr');for(const cell of cells(line)){const th=element('th');inline(th,cell,citations,id,aliases);header.append(th);}table.append(header);i+=2;while(i<lines.length&&lines[i].includes('|')&&lines[i].trim()){const row=element('tr');for(const cell of cells(lines[i])){const td=element('td');inline(td,cell,citations,id,aliases);row.append(td);}table.append(row);i++;}wrap.append(table);parent.append(wrap);continue;}
- const heading=line.match(/^(#{1,4})\s+(.+)/);if(heading){const h=element(heading[1].length<=2?'h2':'h3');inline(h,heading[2],citations,id,aliases);parent.append(h);i++;continue;}
- if(/^[-*]\s+/.test(line)){const ul=element('ul');while(i<lines.length&&/^[-*]\s+/.test(lines[i].trim())){const li=element('li');inline(li,lines[i].trim().replace(/^[-*]\s+/,''),citations,id,aliases);ul.append(li);i++;}parent.append(ul);continue;}
- const paragraph=element('p');const chunk=[line];i++;while(i<lines.length&&lines[i].trim()&&!/^(#{1,4}\s|[-*]\s)/.test(lines[i].trim())&&!lines[i].includes('|')){chunk.push(lines[i].trim());i++;}inline(paragraph,chunk.join(' '),citations,id,aliases);parent.append(paragraph);
- }}
+function markdown(parent:HTMLElement,text:string,citations:Citation[],id:string,aliases?:ReadonlyMap<string,number>){
+ const lines=text.replace(/\r\n?/g,'\n').split('\n');let i=0;
+ while(i<lines.length){
+  const line=lines[i].trim();if(!line){i++;continue;}
+  const fence=fencedBlock(lines,i);
+  if(fence){
+   if(fence.language==='mermaid'){const figure=element('figure','article-diagram');parent.append(figure);void renderDiagram(figure,fence.text);}
+   else{const pre=element('pre','article-code');pre.append(element('code','',fence.text));parent.append(pre);}
+   i=fence.next;continue;
+  }
+  if(line.includes('|')&&i+1<lines.length&&/^\s*\|?\s*:?-{3}/.test(lines[i+1])){
+   const table=element('table');const wrap=element('div','table-wrap');const cells=(s:string)=>s.trim().replace(/^\||\|$/g,'').split('|').map(s=>s.trim());const header=element('tr');
+   for(const cell of cells(line)){const th=element('th');inline(th,cell,citations,id,aliases);header.append(th);}table.append(header);i+=2;
+   while(i<lines.length&&lines[i].includes('|')&&lines[i].trim()){const row=element('tr');for(const cell of cells(lines[i])){const td=element('td');inline(td,cell,citations,id,aliases);row.append(td);}table.append(row);i++;}
+   wrap.append(table);parent.append(wrap);continue;
+  }
+  const heading=line.match(/^(#{1,4})\s+(.+)/);if(heading){const h=element(heading[1].length<=2?'h2':'h3');inline(h,heading[2],citations,id,aliases);parent.append(h);i++;continue;}
+  const item=listItem(lines[i]);
+  if(item){
+   const list=element(item.ordered?'ol':'ul');if(list instanceof HTMLOListElement)list.start=item.start;
+   while(i<lines.length){
+    const current=listItem(lines[i]);if(!current||current.ordered!==item.ordered||current.indent!==item.indent)break;
+    const li=element('li');const content=[current.text];i++;
+    while(i<lines.length&&lines[i].trim()&&!listItem(lines[i])&&/^ +\S/.test(lines[i])&&!fencedBlock(lines,i)){content.push(lines[i].trim());i++;}
+    inline(li,content.join(' '),citations,id,aliases);
+    if(i<lines.length&&(listItem(lines[i])?.indent??0)>item.indent){const nested=[];while(i<lines.length&&(!lines[i].trim()||/^ +/.test(lines[i]))){nested.push(lines[i].slice(item.indent+2));i++;}markdown(li,nested.join('\n'),citations,id,aliases);}
+    list.append(li);
+    let next=i;while(next<lines.length&&!lines[next].trim())next++;
+    const following=next<lines.length?listItem(lines[next]):null;
+    if(following&&following.ordered===item.ordered&&following.indent===item.indent)i=next;else break;
+   }
+   parent.append(list);continue;
+  }
+  const paragraph=element('p');const chunk=[line];i++;
+  while(i<lines.length&&lines[i].trim()&&!/^#{1,4}\s/.test(lines[i].trim())&&!listItem(lines[i])&&!fencedBlock(lines,i)&&!lines[i].includes('|')){chunk.push(lines[i].trim());i++;}
+  inline(paragraph,chunk.join(' '),citations,id,aliases);parent.append(paragraph);
+ }
+}
 function resetRun(){runFor='';runEvents=[];runCursor=0;runEnabled=null;runIssues=[];runFetchNote='';runDropped=0;runSignature='';runSeenId='';runSeenMode=null;resetRunView();}
 function runMode():RunMode{try{return sessionStorage.getItem('inquiry-run-mode')==='crew'?'crew':'sequence';}catch{return 'sequence';}}
 function setRunMode(mode:RunMode){try{sessionStorage.setItem('inquiry-run-mode',mode);}catch{/* 本次绘制仍使用刚选的视图 */}}
