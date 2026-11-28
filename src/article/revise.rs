@@ -16,8 +16,9 @@ pub const REVISE_ENTRY_FINALIZE_BEFORE_MS: u64 = 0;
 pub const REVISE_HOST_RESERVE_MS: u64 = 25_000;
 /// Distinct saved sources synthesis may open. Repeats and source indexes do not consume this.
 pub const SYNTHESIS_SOURCE_READS: u32 = 16;
-/// Shown when the distinct-source cap is reached. The read that fills the cap
-/// returns its paragraphs with this sentence; a later read is refused with it.
+/// Refuse new sources beyond the cap and reads inside the finalize window.
+/// Fresh keyword hits on unread paragraphs of already opened sources may still
+/// be checked before that window.
 pub const SYNTHESIS_SUBMIT: &str =
     "综合分析的来源页已够提交判断，请立刻根据已读段落提交分析，不要继续翻页";
 
@@ -31,10 +32,12 @@ struct ReportBridge {
     host_written: AtomicBool,
     /// Serializes the required slot so a host fallback cannot replace a model write.
     slot: Mutex<()>,
+    source_calls: Mutex<()>,
     opened_sources: std::sync::Mutex<BTreeSet<String>>,
     opened_paragraphs: std::sync::Mutex<BTreeMap<String, BTreeSet<u64>>>,
-    /// Unopened sources from the latest non-empty keyword index.
-    /// The paragraph, when present, is the index the first open must cover. Empty hits do not clear this map.
+    /// Unread hits from the latest non-empty keyword index, including new
+    /// paragraphs of an opened source. Each page must cover its hit.
+    /// Empty hits do not clear this map.
     pending_hits: std::sync::Mutex<BTreeMap<String, Option<u64>>>,
     /// One successful keyword index with a non-empty keyword and no source id.
     keyword_probed: AtomicBool,
@@ -149,6 +152,13 @@ impl ReportBridge {
         args: Value,
         metadata: Option<ToolCallMetadata>,
     ) -> Result<Value> {
+        // Admission and returned-page bookkeeping must cover the same call,
+        // including parallel host tool requests from one model turn.
+        let _source_call = if id == "inquiry.article_source" && self.output_slot == "analysis" {
+            Some(self.source_calls.lock().await)
+        } else {
+            None
+        };
         let source_id = args["source_id"]
             .as_str()
             .filter(|value| !value.is_empty())
@@ -556,6 +566,7 @@ impl ReviseGuard {
             report_written: AtomicBool::new(false),
             host_written: AtomicBool::new(false),
             slot: Mutex::new(()),
+            source_calls: Mutex::new(()),
             opened_sources: std::sync::Mutex::new(BTreeSet::new()),
             opened_paragraphs: std::sync::Mutex::new(BTreeMap::new()),
             pending_hits: std::sync::Mutex::new(BTreeMap::new()),
@@ -807,6 +818,7 @@ mod tests {
             report_written: AtomicBool::new(false),
             host_written: AtomicBool::new(false),
             slot: Mutex::new(()),
+            source_calls: Mutex::new(()),
             opened_sources: std::sync::Mutex::new(BTreeSet::new()),
             opened_paragraphs: std::sync::Mutex::new(BTreeMap::new()),
             pending_hits: std::sync::Mutex::new(BTreeMap::new()),
@@ -2215,6 +2227,7 @@ mod tests {
                 }
                 return Ok(json!({"result": {"hits": []}}));
             }
+            tokio::task::yield_now().await;
             self.reads.fetch_add(1, Ordering::Release);
             let start = args["start"].as_u64().unwrap_or(0);
             let limit = args["limit"].as_u64().unwrap_or(5);
@@ -2454,6 +2467,7 @@ mod tests {
             report_written: AtomicBool::new(false),
             host_written: AtomicBool::new(false),
             slot: Mutex::new(()),
+            source_calls: Mutex::new(()),
             opened_sources: std::sync::Mutex::new(BTreeSet::new()),
             opened_paragraphs: std::sync::Mutex::new(BTreeMap::new()),
             pending_hits: std::sync::Mutex::new(BTreeMap::new()),
@@ -2468,5 +2482,50 @@ mod tests {
             .await;
         assert!(matches!(result, ExecutionOutcome::Completed { .. }));
         assert_eq!(tools.reads.load(Ordering::Acquire), 18);
+    }
+    #[tokio::test]
+    async fn concurrent_reads_of_one_new_hit_reach_the_source_only_once() {
+        let tools = Arc::new(ParagraphTools {
+            reads: AtomicU32::new(0),
+            keyword_calls: AtomicU32::new(0),
+        });
+        let guard = ReportBridge {
+            inner: tools.clone(),
+            output_slot: "analysis",
+            report_written: AtomicBool::new(false),
+            host_written: AtomicBool::new(false),
+            slot: Mutex::new(()),
+            source_calls: Mutex::new(()),
+            opened_sources: std::sync::Mutex::new(BTreeSet::new()),
+            opened_paragraphs: std::sync::Mutex::new(BTreeMap::new()),
+            pending_hits: std::sync::Mutex::new(BTreeMap::new()),
+            keyword_probed: AtomicBool::new(false),
+        };
+        guard
+            .call("inquiry.article_source", json!({"keyword":"trigram"}))
+            .await
+            .unwrap();
+        guard
+            .call(
+                "inquiry.article_source",
+                json!({"source_id":"r1s3","start":25}),
+            )
+            .await
+            .unwrap();
+        guard
+            .call("inquiry.article_source", json!({"keyword":"selected time"}))
+            .await
+            .unwrap();
+        let args = json!({"source_id":"r1s3","start":81});
+        let (left, right) = tokio::join!(
+            guard.call("inquiry.article_source", args.clone()),
+            guard.call("inquiry.article_source", args),
+        );
+        let accepted = [left.unwrap(), right.unwrap()]
+            .iter()
+            .filter(|v| v["result"]["paragraphs"].is_array())
+            .count();
+        assert_eq!(accepted, 1);
+        assert_eq!(tools.reads.load(Ordering::Acquire), 2);
     }
 }
