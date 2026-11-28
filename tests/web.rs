@@ -120,6 +120,7 @@ impl Fixture {
             session: "synthetic-session".into(),
             web_dir: webdir,
             search_provider: "duckduckgo-html",
+            goal_limits: inquiry::orchestration::limits(),
         });
         Self {
             _root: root,
@@ -476,6 +477,7 @@ async fn new_goal_host_reads_persisted_legacy_flow_but_refuses_writes() {
         session: "synthetic-session".into(),
         web_dir: root.path().join("web"),
         search_provider: "duckduckgo-html",
+        goal_limits: inquiry::orchestration::limits(),
     });
     let upgraded = Fixture {
         _root: root,

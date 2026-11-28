@@ -358,3 +358,26 @@ fn writing_budget_is_explicit_and_stays_inside_the_goal_limit() {
         assert_eq!(f.error().code, "input_invalid");
     }
 }
+
+#[tokio::test]
+async fn explicit_goal_time_reaches_the_runtime_and_stays_within_host_bounds() {
+    let mut f = ConfigFixture::new();
+    assert_eq!(f.load().unwrap().goal_limits().max_wall_ms, 1_800_000);
+    f.value["article_goal_ms"] = json!(3_600_000);
+    f.value["article_writing_budget"] = json!({"draft_ms":1_200_000,"revise_ms":900_000});
+    let setup = f.load().unwrap();
+    assert_eq!(setup.goal_limits().max_wall_ms, 3_600_000);
+    assert_eq!(setup.goal_limits().max_active_ms, 3_600_000);
+    let (runtime, _) = setup
+        .open(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+            &f.root.path().join("data"),
+        )
+        .await
+        .unwrap();
+    runtime.shutdown().await.unwrap();
+    for ms in [0, 90_000, 3_600_001] {
+        f.value["article_goal_ms"] = json!(ms);
+        assert_eq!(f.error().path, "/execution/article_goal_ms");
+    }
+}

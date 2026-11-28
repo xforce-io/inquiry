@@ -23,6 +23,8 @@ struct ExecutionConfig {
     native_search: bool,
     #[serde(default)]
     article_writing_budget: crate::orchestration::WritingBudget,
+    #[serde(default)]
+    article_goal_ms: Option<u64>,
     trace: TraceConfig,
 }
 #[derive(Deserialize)]
@@ -196,6 +198,7 @@ pub struct ExecutionSetup {
     policy: TracePolicy,
     binding: String,
     writing: crate::orchestration::WritingBudget,
+    goal_ms: u64,
 }
 impl ExecutionSetup {
     pub fn load(path: &Path, data: &Path) -> Result<Self> {
@@ -205,11 +208,18 @@ impl ExecutionSetup {
                 .map_err(|_| invalid("/execution/config", "执行配置不是有效且无重复字段的JSON"))?,
         )
         .map_err(|_| invalid("/execution/config", "执行配置字段缺失或不受支持"))?;
+        let goal_ms = config
+            .article_goal_ms
+            .unwrap_or(crate::orchestration::limits().max_wall_ms);
+        if goal_ms <= crate::article::revise::REVISE_FINALIZE_BEFORE_MS || goal_ms > 3_600_000 {
+            return Err(invalid(
+                "/execution/article_goal_ms",
+                "研究时限须大于交卷保留时间且不超过3600000毫秒",
+            ));
+        }
         let writing = config.article_writing_budget;
         for ms in [writing.draft_ms, writing.revise_ms] {
-            if ms <= crate::article::revise::REVISE_FINALIZE_BEFORE_MS
-                || ms > crate::orchestration::limits().max_active_ms
-            {
+            if ms <= crate::article::revise::REVISE_FINALIZE_BEFORE_MS || ms > goal_ms {
                 return Err(invalid(
                     "/execution/article_writing_budget",
                     "写作时限须大于交卷保留时间且不超过Goal活动时间上限",
@@ -368,7 +378,15 @@ impl ExecutionSetup {
             },
             binding,
             writing,
+            goal_ms,
         })
+    }
+    pub fn goal_limits(&self) -> GoalLimits {
+        GoalLimits {
+            max_wall_ms: self.goal_ms,
+            max_active_ms: self.goal_ms,
+            ..crate::orchestration::limits()
+        }
     }
     pub fn search_provider(&self) -> &'static str {
         if self.discovery.is_some() {
@@ -378,8 +396,9 @@ impl ExecutionSetup {
         }
     }
     pub async fn open(self, root: &Path, data: &Path) -> Result<(Arc<Runtime>, String)> {
+        let goal_limits = self.goal_limits();
         let version = format!("inquiry-article@0.4.5:{}", self.binding);
-        let bindings = if let Some(discovery) = self.discovery {
+        let mut bindings = if let Some(discovery) = self.discovery {
             crate::orchestration::native_bindings(
                 self.executor,
                 Arc::new(crate::article::discovery::DiscoveryExecutor(
@@ -391,8 +410,20 @@ impl ExecutionSetup {
         } else {
             crate::orchestration::bindings(self.executor, version)
         };
-        let (registry, options) =
+        let grant = bindings
+            .grants
+            .get_mut("local-readonly")
+            .expect("local grant");
+        grant.limits.max_wall_ms = goal_limits.max_wall_ms;
+        grant.limits.max_active_ms = goal_limits.max_active_ms;
+        let (registry, mut options) =
             crate::orchestration::registry_with_writing_budget(root, &bindings, self.writing)?;
+        options.limits = goal_limits.clone();
+        options
+            .grants
+            .get_mut("local-readonly")
+            .expect("local goal grant")
+            .limits = goal_limits;
         let digest = registry.profile_digest(crate::orchestration::PROFILE)?;
         let runtime = Runtime::open_orchestrated(
             crate::budget::runtime_options(data.join("taskloop")),
