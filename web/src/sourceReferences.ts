@@ -1,6 +1,6 @@
 // Resolve prose source coordinates against this research's immutable saved packages.
 export type ParagraphRange = { start: number; end: number };
-export type SourceMention = { original: string; sourceId: string; round?: number; ranges: ParagraphRange[] };
+export type SourceMention = { original: string; sourceId: string; round?: number | null; ranges: ParagraphRange[] };
 export type SourceDocument = { artifact_id: string; sha256: string; source_id: string; round: number; title: string; paragraphs: string[] };
 type Output = { artifact: { id: string; sha256: string; slot: string }; value: unknown };
 
@@ -33,7 +33,7 @@ export function buildSourceDocuments(outputs: readonly Output[]): ReadonlyMap<st
 
 export function takeSourceMention(text: string, index: number): { mention: SourceMention; end: number } | null {
   if (index > 0 && /[A-Za-z0-9_/:.\-]/.test(text[index - 1])) return null;
-  const match = text.slice(index).match(/^(?:包([一二12])\s*)?(r[1-9]\d*s[1-9]\d*)(?![A-Za-z0-9_])/);
+  const match = text.slice(index).match(/^(?:包([一二三四五六七八九十百零\d]+)\s*)?(r[1-9]\d*s[1-9]\d*)(?![A-Za-z0-9_])/);
   if (!match) return null;
   let end = index + match[0].length;
   const ranges: ParagraphRange[] = [];
@@ -48,7 +48,8 @@ export function takeSourceMention(text: string, index: number): { mention: Sourc
     }
     if (/^\s*[–—-]/.test(text.slice(end))) return null;
   }
-  return { mention: { original: text.slice(index, end), sourceId: match[2], round: match[1] ? ('一1'.includes(match[1]) ? 1 : 2) : undefined, ranges }, end };
+  const round = match[1] === undefined ? undefined : match[1] === '一' ? 1 : match[1] === '二' ? 2 : /^[1-9]\d*$/.test(match[1]) ? Number(match[1]) : null;
+  return { mention: { original: text.slice(index, end), sourceId: match[2], round, ranges }, end };
 }
 
 export function resolveSourceMention(mention: SourceMention, documents?: ReadonlyMap<string, SourceDocument>): SourceDocument | undefined {

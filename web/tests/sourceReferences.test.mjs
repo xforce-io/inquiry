@@ -26,7 +26,7 @@ test('disjoint ranges with optional p keep their scope and stop before another s
 });
 
 test('wrong package, reversed, missing and out-of-range coordinates are not links', () => {
-  for (const text of ['包一 r2s3 p24', 'r2s99 p24', 'r2s3 p8–7', 'r2s3 p50', 'r2s3 p999999999999999999999']) {
+  for (const text of ['包一 r2s3 p24', '包三 r2s3 p24', '包十一r2s3 p24', '包99 r2s3 p24', 'r2s99 p24', 'r2s3 p8–7', 'r2s3 p50', 'r2s3 p999999999999999999999']) {
     assert.equal(resolveSourceMention(mention(text), docs), undefined, text);
   }
   assert.equal(takeSourceMention('r2s3 p24–', 0), null);
