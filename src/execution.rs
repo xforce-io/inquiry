@@ -221,6 +221,12 @@ impl ExecutionSetup {
             ));
         }
         let writing = config.article_writing_budget;
+        if config.article_synthesis_ms.is_some() && !config.native_search {
+            return Err(invalid(
+                "/execution/article_synthesis_ms",
+                "综合时限覆盖仅支持原生搜索模式；HTTP模式的初析与综合共用入口",
+            ));
+        }
         if config.article_synthesis_ms.is_some_and(|ms| {
             ms <= crate::article::revise::REVISE_FINALIZE_BEFORE_MS || ms > goal_ms
         }) {

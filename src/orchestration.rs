@@ -299,6 +299,13 @@ pub fn registry_with_stage_budgets(
     synthesis_ms: Option<u64>,
 ) -> Result<(OrchestrationRegistry, OrchestrationOptions)> {
     let native = bindings.executors.contains_key("article.discovery");
+    if synthesis_ms.is_some() && !native {
+        return Err(Error::new(
+            "input_invalid",
+            "/orchestration/synthesis_ms",
+            "HTTP初析与综合共用入口，不能单独覆盖综合时限",
+        ));
+    }
     let mut r = OrchestrationRegistry::new();
     for name in [
         "text",
@@ -962,7 +969,7 @@ mod tests {
         assert_eq!(options.limits.max_active_ms, 1_800_000);
     }
     #[test]
-    fn explicit_synthesis_budget_changes_only_synthesis_in_both_modes() {
+    fn explicit_synthesis_budget_keeps_native_initial_and_rejects_http() {
         for native in [false, true] {
             let agent = Arc::new(Idle);
             let host = if native {
@@ -975,13 +982,17 @@ mod tests {
             } else {
                 bindings(agent, "synthesis-budget".into())
             };
-            let (_, options) = registry_with_stage_budgets(
+            let result = registry_with_stage_budgets(
                 Path::new(env!("CARGO_MANIFEST_DIR")),
                 &host,
                 WritingBudget::default(),
                 Some(900_000),
-            )
-            .unwrap();
+            );
+            if !native {
+                assert!(result.is_err());
+                continue;
+            }
+            let (_, options) = result.unwrap();
             assert_eq!(registered("article-analysis").1, 900_000);
             if native {
                 assert_eq!(registered("article-initial-analysis").1, 300_000);
