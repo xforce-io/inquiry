@@ -467,6 +467,9 @@ pub fn registry_with_writing_budget(
         } else {
             instruction.to_owned()
         };
+        if matches!(id, "article-analysis" | "article-initial-analysis") {
+            instruction.push_str(" Before spending saved-source reads, use the source index to choose primary mechanism, configuration or API pages for the original required parts and any decisive prior gap. Prioritize those pages over broad release announcements and adjacent-product pages. Reserve distinct-source slots for core cross-layer contracts, concrete examples and state save/reload before spending the remaining slots on background. Broad keyword hits may be tangential: narrow the query to the needed mechanism before opening pages, rather than exhaust source slots on broad matches. An unread saved primary page is unfinished research, not evidence that the mechanism is undocumented; read its relevant paragraphs before declaring that gap.");
+        }
         if id == "article-initial-analysis" {
             instruction.push_str(" When the execution budget mode is finalize, or a read is refused because time is reserved, stop reading and artifact.write the analysis before the hard deadline. Submit evidence already read, or decision=need_input with empty evidence and honest gaps. Do not keep reading until the deadline.");
             instruction.push_str(&format!(
