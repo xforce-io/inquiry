@@ -102,6 +102,37 @@ fn exact_source_versions_and_analysis_lineage_are_required() {
     }
 }
 #[test]
+fn claim_marker_preserves_source_spacing_before_sentence_punctuation() {
+    let paragraph = "Create interactive dashboards in Workshop .";
+    for line in [
+        "> Create interactive dashboards in Workshop . [15]",
+        "Create interactive dashboards in Workshop . [15][16]",
+        "Create interactive dashboards in Workshop [15][16] .",
+    ] {
+        assert!(
+            article::paragraph_states_marked_claims(
+                line,
+                "[15]",
+                "interactive dashboards",
+                paragraph,
+            ),
+            "{line}"
+        );
+    }
+    assert!(article::paragraph_states_marked_claims(
+        "Create interactive dashboards in Workshop [15] .",
+        "[15]",
+        "interactive dashboards",
+        "Create interactive dashboards in Workshop.",
+    ));
+    assert!(!article::paragraph_states_marked_claims(
+        "Create interactive dashboards without Workshop . [15]",
+        "[15]",
+        "interactive dashboards",
+        paragraph,
+    ));
+}
+#[test]
 fn claim_marker_fails_when_the_paragraph_states_a_different_fact() {
     let saved = artifact(&serde_json::to_value(package(1)).unwrap());
     let (mut report, mut analysis) = report_and_analysis(&saved);
