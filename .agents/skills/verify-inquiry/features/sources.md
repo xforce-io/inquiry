@@ -31,3 +31,9 @@
 技术v0.10/方法0.4.3：原生scope预算300秒，HTTP模式180秒，总Goal1800秒。受控native_discovery测试核对公开Run预算与Goal限额；这不证明文章达标。8114bd7旧180秒失败保留，新原题须重新登记且预算足够后再启动。
 
 技术v0.11/方法0.4.4：索引须给出read_limits（最大8/默认5/段字符4000）及合法read_example；单页按原始段落索引提供next_start/has_more，末页null/false，过滤时不丢匹配、不重复。`cargo test --locked --test article_goal source_index_gives_valid`重放历史limit10/20/30/50/60/100仍拒绝，并核对合法例子、版本/段落；纯分页Unit验证关键词/空页/摘录。新契约未真实证明300秒足够，原87失败保留。
+
+## #7 三部分详细调研的新命中段落
+
+主路径为关键词索引→打开命中段落→针对同一长文档的新机制再次索引→读取尚未返回的新命中段落→提交分析。已返回段落的重复命中继续拒绝，窗口未覆盖命中段落拒绝，第17个不同来源拒绝，交卷保留时间内读取拒绝。补充页计入原80次工具额度。原生模式默认450秒综合，显式article_synthesis_ms可配置最终综合上限，仍受Goal总余量约束；初析与评价默认不变。配置复验须核对公开Run预算实际值，不只检查JSON存在。
+
+运行 `cargo test --locked --offline --lib article::revise::tests:: -- --test-threads=1`，覆盖上述边界及已写分析保留。真实Web按docs/experiments/7-three-part-research-requirements.md冻结问题提交，核查产品设计、技术架构、实现细节三个结果章节和P1–P5/A1–A5/I1–I7。终稿再通过quality.md的Q1–Q6及独立逐项核查，确定性测试不能代替文章质量。

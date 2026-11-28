@@ -394,6 +394,7 @@ async fn browser_recovery_host() {
         session: uuid::Uuid::new_v4().to_string(),
         web_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("web/dist"),
         search_provider: crate::search::PROVIDER,
+        goal_limits: crate::orchestration::limits(),
     });
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await

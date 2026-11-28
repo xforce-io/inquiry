@@ -1,10 +1,13 @@
+import { takeSourceMention, type SourceMention } from './sourceReferences';
+
 export type InlinePiece =
   | { kind: 'text'; text: string }
   | { kind: 'strong'; children: InlinePiece[] }
   | { kind: 'em'; children: InlinePiece[] }
   | { kind: 'code'; text: string }
   | { kind: 'link'; href: string; children: InlinePiece[] }
-  | { kind: 'cite'; marker: string };
+  | { kind: 'cite'; marker: string }
+  | { kind: 'source'; mention: SourceMention };
 
 /** Visible article syntax. Code spans stay literal. A digit marker such as [1] stays a citation. */
 export function splitInline(text: string): InlinePiece[] {
@@ -66,6 +69,8 @@ function takeToken(text: string, index: number): { piece: InlinePiece; end: numb
   if (emUnder) return { piece: { kind: 'em', children: splitInline(emUnder.inside) }, end: emUnder.end };
   const cite = text.slice(index).match(/^\[[A-Za-z0-9_-]+\]/);
   if (cite) return { piece: { kind: 'cite', marker: cite[0] }, end: index + cite[0].length };
+  const source = takeSourceMention(text, index);
+  if (source) return { piece: { kind: 'source', mention: source.mention }, end: source.end };
   return null;
 }
 

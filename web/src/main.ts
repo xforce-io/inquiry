@@ -1,5 +1,10 @@
 import './style.css';
+import { fencedBlock, listItem, nestedListStart } from './articleBlocks';
+import { renderDiagram } from './articleDiagram';
 import { httpHref, splitInline } from './articleInline';
+import { buildSourceDocuments, resolveSourceMention, sourceMentionLabel, type SourceDocument, type ParagraphRange } from './sourceReferences';
+type ArticleLinks={aliases?:ReadonlyMap<string,number>;sources?:ReadonlyMap<string,SourceDocument>};
+type SourceSelection={sha256:string;ranges:readonly ParagraphRange[]};
 import { finalArticleLabel, runStatusLabel } from './articleStatus';
 import { buildCitationAliases, resolveCitationIndex, type Citation, type Evidence } from './citationRefs';
 import { projectRun, renderRun, resetRunView, type RawEvent, type RunMode } from './run-view';
@@ -46,7 +51,14 @@ function errorText(error:unknown){
  if(error instanceof Error){const code=(error as Error&{code?:string}).code;const messages:Record<string,string>={revision_conflict:'研究状态已更新，请刷新核对后再试。',request_conflict:'这次提交与先前请求不一致，请重新确认后再试。',not_found:'没有找到这项研究或资料，请核对地址。',capability_denied:'当前操作不被允许，请刷新核对状态。'};if(code&&messages[code])return messages[code];if(/[\u3400-\u9fff]/.test(error.message))return error.message;}
  return '请求未完成，请核对输入和当前状态后重试。';
 }
-function rootPage(){const main=shell();main.className='create-page';main.innerHTML='<section class="intro"><p class="eyebrow">从问题，到有依据的结论</p><h1>把问题<br><em>研究清楚。</em></h1><p class="intro-copy">先广泛收集，再核对、留存与分析。<br>每一份报告，都能回到它所依据的资料。</p></section><section class="compose-card"><form id="create-form"><label for="question">你想研究什么？</label><textarea id="question" rows="6" maxlength="12000" required placeholder="描述一个需要做决定、比较方案，或深入理解的问题。"></textarea><details id="options"><summary>补充网址与研究范围 <span>可选</span></summary><label for="seed-urls">已有线索 <small>每行一个公开网页，最多20个</small></label><textarea id="seed-urls" rows="3" placeholder="https://…"></textarea><label for="scope">背景、范围与完成标准</label><textarea id="scope" rows="3" maxlength="4000" placeholder="例如：团队背景、关注的时间范围、希望比较哪些选择……"></textarea></details><div class="resource-note"><span class="dot"></span>公开网页 · 两轮资料处理 · 一次修订 · 最长30分钟处理</div><div id="create-error"></div><div class="form-bottom"><p>需要澄清时可以补充，<br>未达标仍保留文章与缺口。</p><button class="primary" type="submit">开始研究 <span aria-hidden="true">↗</span></button></div></form></section><section class="method-preview"><span><b>01</b> 发现与留存</span><span><b>02</b> 整理与分析</span><span><b>03</b> 报告与溯源</span></section>';
+function rootPage(){const main=shell();main.className='create-page';main.innerHTML='<section class="intro"><p class="eyebrow">从问题，到有依据的结论</p><h1>把问题<br><em>研究清楚。</em></h1><p class="intro-copy">先广泛收集，再核对、留存与分析。<br>每一份报告，都能回到它所依据的资料。</p></section><section class="compose-card"><form id="create-form"><label for="question">你想研究什么？</label><textarea id="question" rows="6" maxlength="12000" required placeholder="描述一个需要做决定、比较方案，或深入理解的问题。"></textarea><details id="options"><summary>补充网址与研究范围 <span>可选</span></summary><label for="seed-urls">已有线索 <small>每行一个公开网页，最多20个</small></label><textarea id="seed-urls" rows="3" placeholder="https://…"></textarea><label for="scope">背景、范围与完成标准</label><textarea id="scope" rows="3" maxlength="4000" placeholder="例如：团队背景、关注的时间范围、希望比较哪些选择……"></textarea></details><div class="resource-note"><span class="dot"></span>公开网页 · 两轮资料处理 · 一次修订 · 正在读取运行时限</div><div id="create-error"></div><div class="form-bottom"><p>需要澄清时可以补充，<br>未达标仍保留文章与缺口。</p><button class="primary" type="submit">开始研究 <span aria-hidden="true">↗</span></button></div></form></section><section class="method-preview"><span><b>01</b> 发现与留存</span><span><b>02</b> 整理与分析</span><span><b>03</b> 报告与溯源</span></section>';
+ void api<{goal_max_wall_ms:number}>('/api/health').then(health=>{
+  if(!main.isConnected)return;
+  const note=main.querySelector<HTMLElement>('.resource-note')!;
+  note.replaceChildren(element('span','dot'),document.createTextNode(`公开网页 · 两轮资料处理 · 一次修订 · 最长${Math.ceil(health.goal_max_wall_ms/60000)}分钟处理`));
+ }).catch(()=>{
+  if(main.isConnected)main.querySelector<HTMLElement>('.resource-note')!.textContent='公开网页 · 两轮资料处理 · 一次修订 · 时限读取失败';
+ });
  const question=main.querySelector<HTMLTextAreaElement>('#question')!,urls=main.querySelector<HTMLTextAreaElement>('#seed-urls')!,scope=main.querySelector<HTMLTextAreaElement>('#scope')!;question.value=draft.question;urls.value=draft.urls;scope.value=draft.scope;if(draft.urls||draft.scope)main.querySelector<HTMLDetailsElement>('#options')!.open=true;
  for(const input of [question,urls,scope])input.addEventListener('input',()=>{draft={question:question.value,urls:urls.value,scope:scope.value,key:crypto.randomUUID()};});
  if(parentGoalId){const context=notice(main.querySelector<HTMLElement>('.compose-card')!,'正在基于先前研究创建一项新研究。原研究与成果保持可读。','info');context.append(link('查看原研究','/research/'+encodeURIComponent(parentGoalId)));}
@@ -61,20 +73,27 @@ function researchError(error:NonNullable<Snapshot['error']>){
  if(/[\u3400-\u9fff]/.test(error.message))return error.message;
  return '本阶段执行或检查未能完成，已有成果仍保留。请核对原因后再决定是否新建研究。';
 }
-function inline(parent:HTMLElement,text:string,citations:Citation[],id:string,aliases?:ReadonlyMap<string,number>){
- appendInline(parent,splitInline(text),citations,id,aliases);
+function inline(parent:HTMLElement,text:string,citations:Citation[],id:string,links?:ArticleLinks){
+ appendInline(parent,splitInline(text),citations,id,links);
 }
-function appendInline(parent:HTMLElement,pieces:ReturnType<typeof splitInline>,citations:Citation[],id:string,aliases?:ReadonlyMap<string,number>){
+function appendInline(parent:HTMLElement,pieces:ReturnType<typeof splitInline>,citations:Citation[],id:string,links?:ArticleLinks){
  for(const piece of pieces){
   if(piece.kind==='text'){parent.append(document.createTextNode(piece.text));continue;}
   if(piece.kind==='code'){parent.append(element('code','',piece.text));continue;}
-  if(piece.kind==='strong'||piece.kind==='em'){const node=element(piece.kind==='strong'?'strong':'em');appendInline(node,piece.children,citations,id,aliases);parent.append(node);continue;}
+  if(piece.kind==='strong'||piece.kind==='em'){const node=element(piece.kind==='strong'?'strong':'em');appendInline(node,piece.children,citations,id,links);parent.append(node);continue;}
   if(piece.kind==='link'){
    const href=httpHref(piece.href);
-   if(!href){appendInline(parent,piece.children,citations,id,aliases);continue;}
-   const anchor=document.createElement('a');anchor.href=href;anchor.rel='noreferrer noopener';anchor.target='_blank';appendInline(anchor,piece.children,citations,id,aliases);parent.append(anchor);continue;
+   if(!href){appendInline(parent,piece.children,citations,id,links);continue;}
+   const anchor=document.createElement('a');anchor.href=href;anchor.rel='noreferrer noopener';anchor.target='_blank';appendInline(anchor,piece.children,citations,id,{aliases:links?.aliases});parent.append(anchor);continue;
   }
-  const index=resolveCitationIndex(piece.marker.slice(1,-1),citations.length,aliases);
+  if(piece.kind==='source'){
+   const source=resolveSourceMention(piece.mention,links?.sources);
+   if(!source){parent.append(document.createTextNode(piece.mention.original));continue;}
+   const label=sourceMentionLabel(source,piece.mention.ranges);
+   const reference=button(label,'source-reference',()=>void showSource(id,source.artifact_id,undefined,source.source_id,{sha256:source.sha256,ranges:piece.mention.ranges}));
+   reference.setAttribute('aria-label',`查看文档依据：${label}`);parent.append(reference);continue;
+  }
+  const index=resolveCitationIndex(piece.marker.slice(1,-1),citations.length,links?.aliases);
   if(index!==undefined){
    const citation=citations[index];
    const b=button(piece.marker.slice(1,-1),'cite',()=>void showSource(id,citation.artifact_id,citation));
@@ -83,11 +102,45 @@ function appendInline(parent:HTMLElement,pieces:ReturnType<typeof splitInline>,c
   }else parent.append(document.createTextNode(piece.marker));
  }
 }
-function markdown(parent:HTMLElement,text:string,citations:Citation[],id:string,aliases?:ReadonlyMap<string,number>){const lines=text.split('\n');let i=0;while(i<lines.length){const line=lines[i].trim();if(!line){i++;continue;}if(line.includes('|')&&i+1<lines.length&&/^\s*\|?\s*:?-{3}/.test(lines[i+1])){const table=element('table');const wrap=element('div','table-wrap');const cells=(s:string)=>s.trim().replace(/^\||\|$/g,'').split('|').map(s=>s.trim());const header=element('tr');for(const cell of cells(line)){const th=element('th');inline(th,cell,citations,id,aliases);header.append(th);}table.append(header);i+=2;while(i<lines.length&&lines[i].includes('|')&&lines[i].trim()){const row=element('tr');for(const cell of cells(lines[i])){const td=element('td');inline(td,cell,citations,id,aliases);row.append(td);}table.append(row);i++;}wrap.append(table);parent.append(wrap);continue;}
- const heading=line.match(/^(#{1,4})\s+(.+)/);if(heading){const h=element(heading[1].length<=2?'h2':'h3');inline(h,heading[2],citations,id,aliases);parent.append(h);i++;continue;}
- if(/^[-*]\s+/.test(line)){const ul=element('ul');while(i<lines.length&&/^[-*]\s+/.test(lines[i].trim())){const li=element('li');inline(li,lines[i].trim().replace(/^[-*]\s+/,''),citations,id,aliases);ul.append(li);i++;}parent.append(ul);continue;}
- const paragraph=element('p');const chunk=[line];i++;while(i<lines.length&&lines[i].trim()&&!/^(#{1,4}\s|[-*]\s)/.test(lines[i].trim())&&!lines[i].includes('|')){chunk.push(lines[i].trim());i++;}inline(paragraph,chunk.join(' '),citations,id,aliases);parent.append(paragraph);
- }}
+function markdown(parent:HTMLElement,text:string,citations:Citation[],id:string,links?:ArticleLinks){
+ const lines=text.replace(/\r\n?/g,'\n').split('\n');let i=0;
+ while(i<lines.length){
+  const line=lines[i].trim();if(!line){i++;continue;}
+  const fence=fencedBlock(lines,i);
+  if(fence){
+   if(fence.language==='mermaid'){const figure=element('figure','article-diagram');parent.append(figure);void renderDiagram(figure,fence.text);}
+   else{const pre=element('pre','article-code');pre.append(element('code','',fence.text));parent.append(pre);}
+   i=fence.next;continue;
+  }
+  if(line.includes('|')&&i+1<lines.length&&/^\s*\|?\s*:?-{3}/.test(lines[i+1])){
+   const table=element('table');const wrap=element('div','table-wrap');const cells=(s:string)=>s.trim().replace(/^\||\|$/g,'').split('|').map(s=>s.trim());const header=element('tr');
+   for(const cell of cells(line)){const th=element('th');inline(th,cell,citations,id,links);header.append(th);}table.append(header);i+=2;
+   while(i<lines.length&&lines[i].includes('|')&&lines[i].trim()){const row=element('tr');for(const cell of cells(lines[i])){const td=element('td');inline(td,cell,citations,id,links);row.append(td);}table.append(row);i++;}
+   wrap.append(table);parent.append(wrap);continue;
+  }
+  const heading=line.match(/^(#{1,4})\s+(.+)/);if(heading){const h=element(heading[1].length<=2?'h2':'h3');inline(h,heading[2],citations,id,links);parent.append(h);i++;continue;}
+  const item=listItem(lines[i]);
+  if(item){
+   const list=element(item.ordered?'ol':'ul');if(list instanceof HTMLOListElement)list.start=item.start;
+   while(i<lines.length){
+    const current=listItem(lines[i]);if(!current||current.ordered!==item.ordered||current.indent!==item.indent)break;
+    const li=element('li');const content=[current.text];i++;
+    while(i<lines.length&&lines[i].trim()&&!listItem(lines[i])&&/^ +\S/.test(lines[i])&&!fencedBlock(lines,i)){content.push(lines[i].trim());i++;}
+    inline(li,content.join(' '),citations,id,links);
+    const childStart=nestedListStart(lines,i,item.indent);
+    if(childStart!==null){const nested=[];i=childStart;while(i<lines.length&&(!lines[i].trim()||(lines[i].match(/^ */)?.[0].length??0)>item.indent)){nested.push(lines[i].slice(item.indent+2));i++;}markdown(li,nested.join('\n'),citations,id,links);}
+    list.append(li);
+    let next=i;while(next<lines.length&&!lines[next].trim())next++;
+    const following=next<lines.length?listItem(lines[next]):null;
+    if(following&&following.ordered===item.ordered&&following.indent===item.indent)i=next;else break;
+   }
+   parent.append(list);continue;
+  }
+  const paragraph=element('p');const chunk=[line];i++;
+  while(i<lines.length&&lines[i].trim()&&!/^#{1,4}\s/.test(lines[i].trim())&&!listItem(lines[i])&&!fencedBlock(lines,i)&&!lines[i].includes('|')){chunk.push(lines[i].trim());i++;}
+  inline(paragraph,chunk.join(' '),citations,id,links);parent.append(paragraph);
+ }
+}
 function resetRun(){runFor='';runEvents=[];runCursor=0;runEnabled=null;runIssues=[];runFetchNote='';runDropped=0;runSignature='';runSeenId='';runSeenMode=null;resetRunView();}
 function runMode():RunMode{try{return sessionStorage.getItem('inquiry-run-mode')==='crew'?'crew':'sequence';}catch{return 'sequence';}}
 function setRunMode(mode:RunMode){try{sessionStorage.setItem('inquiry-run-mode',mode);}catch{/* 本次绘制仍使用刚选的视图 */}}
@@ -144,8 +197,8 @@ function goalDetail(data:View,id:string){
    const finals=evaluations.filter(e=>e.phase==='goal_final');
    card.append(element('p','eyebrow',finalArticleLabel({stage:selected==='revise'?'revise':'draft',goalOutcome:goal.outcome,results:finals.flatMap(e=>e.evaluation.results)})));
    const analysis=data.outputs.find(o=>o.stage==='synthesize'&&o.artifact.slot==='analysis')?.value as {evidence:Evidence[]}|undefined;
-   const aliases=buildCitationAliases(report.citations,analysis?.evidence||[]);
-   const body=element('article','report-body');markdown(body,report.conclusion,report.citations,id,aliases);card.append(body);
+   const links:ArticleLinks={aliases:buildCitationAliases(report.citations,analysis?.evidence||[]),sources:buildSourceDocuments(data.outputs)};
+   const body=element('article','report-body');markdown(body,report.conclusion,report.citations,id,links);card.append(body);
    if(report.limitations.length){const limits=element('section','limitations');limits.append(element('h3','','限制与未决事项'));for(const l of report.limitations)limits.append(element('p','',l));card.append(limits);}
    const quality=element('section','quality-results');quality.append(element('h2','','该版本的质量评价'));
    if(checkFailed&&selected==='revise')notice(quality,'最终质量检查未完成，当前文章保留可读，不能判为已达标。');
@@ -202,9 +255,9 @@ async function requestResume(id:string){const gen=generation;const saved=resumeK
 
 async function load(id:string,force=false){const gen=generation;if(timer)clearTimeout(timer);try{const dataPromise=api<View>('/api/research/'+encodeURIComponent(id));const tracePromise=pullTrace(id,gen);const data=await dataPromise;await tracePromise;if(gen!==generation)return;if(!app.inert&&(!current||force||data.snapshot.revision!==current.snapshot.revision)){const scroll=window.scrollY;current=data;detail(data,id);window.scrollTo(0,scroll);}else document.querySelector('#read-error')?.replaceChildren();syncRun(data.snapshot);if(app.inert||!terminal.has(data.snapshot.status))timer=setTimeout(()=>void load(id),1500);}catch(err){if(gen!==generation)return;if(!current){const main=shell();main.className='detail-page';main.append(link('← 新建研究','/','back-link'),element('h1','','暂时无法读取这项研究'),element('p','muted',errorText(err)),button('重新读取','primary',()=>void load(id,true)));}else{const target=document.querySelector<HTMLElement>('#read-error')!;target.replaceChildren();notice(target,errorText(err)+' 当前仍显示上次已确认的内容。');target.append(button('重试读取','quiet',()=>void load(id,true)));}timer=setTimeout(()=>void load(id),4000);}}
 function closeDrawer(){drawerVersion++;drawer.replaceChildren();document.body.classList.remove('drawer-open');app.inert=false;if(focusBeforeDrawer?.isConnected)focusBeforeDrawer.focus();focusBeforeDrawer=null;}
-async function showSource(id:string,artifact:string,citation?:Citation,sourceId=citation?.source_id){const gen=generation;const version=++drawerVersion;if(!app.inert)focusBeforeDrawer=document.activeElement as HTMLElement;app.inert=true;drawer.innerHTML='<div class="drawer-backdrop"></div><aside class="source-drawer" role="dialog" aria-modal="true" aria-labelledby="source-heading"><div class="drawer-head"><h2 id="source-heading">保存的来源</h2><button type="button" class="quiet close" aria-label="关闭来源面板">✕</button></div><div class="drawer-content"><p class="muted">正在读取保存版本…</p></div></aside>';document.body.classList.add('drawer-open');drawer.querySelector('.close')!.addEventListener('click',closeDrawer);drawer.querySelector('.drawer-backdrop')!.addEventListener('click',closeDrawer);(drawer.querySelector('.close') as HTMLButtonElement).focus();const content=drawer.querySelector<HTMLElement>('.drawer-content')!;
- try{const saved=await api<Saved>(`/api/research/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(artifact)}${sourceId?'?source_id='+encodeURIComponent(sourceId):''}`);if(gen!==generation||version!==drawerVersion)return;if(citation&&citation.sha256!==saved.artifact.sha256)throw new Error('引用与保存版本不一致。');if(!saved.value?.paragraphs)throw new Error('这份资料没有可读取的规范化正文。');content.replaceChildren();const f=saved.value.fact;content.append(element('h3','',f.title||'来源内容'),link(f.final_url||f.requested_url,f.final_url||f.requested_url,'source-link'),element('p','muted',`保存于 ${new Date(f.captured_at).toLocaleString('zh-CN')}`));const fingerprint=element('details','fingerprint');fingerprint.append(element('summary','','核对内容版本'),element('code','',saved.artifact.sha256));content.append(fingerprint);if(f.truncated)notice(content,'规范化内容受大小边界限制；当前展示的是已保存节选。','info');const paragraphs=element('div','source-paragraphs');content.append(paragraphs);const draw=(all:boolean)=>{paragraphs.replaceChildren();const selected=citation?.paragraph;for(let index=0;index<saved.value!.paragraphs.length;index++){if(!all&&selected!==undefined&&Math.abs(index-selected)>1)continue;if(!all&&selected===undefined&&index>=12)continue;const p=element('p',index===selected?'selected':'');p.append(element('span','paragraph-number',`第${index+1}段`));const text=saved.value!.paragraphs[index];if(index===selected&&citation&&text.includes(citation.quote)){const position=text.indexOf(citation.quote);p.append(document.createTextNode(text.slice(0,position)),element('mark','',citation.quote),document.createTextNode(text.slice(position+citation.quote.length)));}else p.append(document.createTextNode(text));paragraphs.append(p);}if(!all)paragraphs.append(button('查看全部已保存内容','quiet',()=>draw(true)));};draw(false);}
- catch(err){if(gen===generation&&version===drawerVersion){content.replaceChildren();notice(content,errorText(err));content.append(button('重试','quiet',()=>void showSource(id,artifact,citation,sourceId)));}}
+async function showSource(id:string,artifact:string,citation?:Citation,sourceId=citation?.source_id,selection?:SourceSelection){const gen=generation;const version=++drawerVersion;if(!app.inert)focusBeforeDrawer=document.activeElement as HTMLElement;app.inert=true;drawer.innerHTML='<div class="drawer-backdrop"></div><aside class="source-drawer" role="dialog" aria-modal="true" aria-labelledby="source-heading"><div class="drawer-head"><h2 id="source-heading">保存的来源</h2><button type="button" class="quiet close" aria-label="关闭来源面板">✕</button></div><div class="drawer-content"><p class="muted">正在读取保存版本…</p></div></aside>';document.body.classList.add('drawer-open');if(selection)drawer.querySelector('#source-heading')!.textContent='文档依据';drawer.querySelector('.close')!.addEventListener('click',closeDrawer);drawer.querySelector('.drawer-backdrop')!.addEventListener('click',closeDrawer);(drawer.querySelector('.close') as HTMLButtonElement).focus();const content=drawer.querySelector<HTMLElement>('.drawer-content')!;
+ try{const saved=await api<Saved>(`/api/research/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(artifact)}${sourceId?'?source_id='+encodeURIComponent(sourceId):''}`);if(gen!==generation||version!==drawerVersion)return;if((citation&&citation.sha256!==saved.artifact.sha256)||(selection&&selection.sha256!==saved.artifact.sha256))throw new Error('引用与保存版本不一致。');if(!saved.value?.paragraphs)throw new Error('这份资料没有可读取的规范化正文。');if(selection&&(saved.value.fact.source_id!==sourceId||!selection.ranges.every(r=>r.start>=0&&r.end>=r.start&&r.end<saved.value!.paragraphs.length)))throw new Error('资料定位与保存版本不一致。');content.replaceChildren();const f=saved.value.fact;content.append(element('h3','',f.title||'来源内容'),link(f.final_url||f.requested_url,f.final_url||f.requested_url,'source-link'),element('p','muted',`保存于 ${new Date(f.captured_at).toLocaleString('zh-CN')}`));const fingerprint=element('details','fingerprint');fingerprint.append(element('summary','','核对内容版本'),element('code','',saved.artifact.sha256));content.append(fingerprint);if(f.truncated)notice(content,'规范化内容受大小边界限制；当前展示的是已保存节选。','info');const paragraphs=element('div','source-paragraphs');content.append(paragraphs);const draw=(all:boolean)=>{paragraphs.replaceChildren();const selected=citation?.paragraph;const ranges=selection?.ranges??(selected===undefined?[]:[{start:selected,end:selected}]);for(let index=0;index<saved.value!.paragraphs.length;index++){if(!all&&ranges.length&&!ranges.some(r=>index>=r.start-1&&index<=r.end+1))continue;if(!all&&!ranges.length&&index>=12)continue;const p=element('p',ranges.some(r=>index>=r.start&&index<=r.end)?'selected':'');p.append(element('span','paragraph-number',`第${index+1}段`));const text=saved.value!.paragraphs[index];if(index===selected&&citation&&text.includes(citation.quote)){const position=text.indexOf(citation.quote);p.append(document.createTextNode(text.slice(0,position)),element('mark','',citation.quote),document.createTextNode(text.slice(position+citation.quote.length)));}else p.append(document.createTextNode(text));paragraphs.append(p);}if(!all)paragraphs.append(button('查看全部已保存内容','quiet',()=>draw(true)));};draw(false);}
+ catch(err){if(gen===generation&&version===drawerVersion){content.replaceChildren();notice(content,errorText(err));content.append(button('重试','quiet',()=>void showSource(id,artifact,citation,sourceId,selection)));}}
 }
 function route(){generation++;if(timer)clearTimeout(timer);current=null;resetRun();closeDrawer();document.documentElement.dataset.build=import.meta.env.VITE_BUILD_SHA||'development';const match=location.pathname.match(/^\/research\/([^/]+)$/);if(match){const main=shell();main.className='detail-page';main.append(element('p','muted loading','正在读取研究…'));void load(decodeURIComponent(match[1]));}else rootPage();}
 window.addEventListener('popstate',route);window.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer();if(e.key==='Tab'&&app.inert){const focusable=[...drawer.querySelectorAll<HTMLElement>('button,a[href],textarea,input')];const first=focusable[0],last=focusable[focusable.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}}});route();

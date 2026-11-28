@@ -16,8 +16,9 @@ pub const REVISE_ENTRY_FINALIZE_BEFORE_MS: u64 = 0;
 pub const REVISE_HOST_RESERVE_MS: u64 = 25_000;
 /// Distinct saved sources synthesis may open. Repeats and source indexes do not consume this.
 pub const SYNTHESIS_SOURCE_READS: u32 = 16;
-/// Shown when the distinct-source cap is reached. The read that fills the cap
-/// returns its paragraphs with this sentence; a later read is refused with it.
+/// Refuse new sources beyond the cap and reads inside the finalize window.
+/// Fresh keyword hits on unread paragraphs of already opened sources may still
+/// be checked before that window.
 pub const SYNTHESIS_SUBMIT: &str =
     "综合分析的来源页已够提交判断，请立刻根据已读段落提交分析，不要继续翻页";
 
@@ -31,9 +32,12 @@ struct ReportBridge {
     host_written: AtomicBool,
     /// Serializes the required slot so a host fallback cannot replace a model write.
     slot: Mutex<()>,
+    source_calls: Mutex<()>,
     opened_sources: std::sync::Mutex<BTreeSet<String>>,
-    /// Unopened sources from the latest non-empty keyword index.
-    /// The paragraph, when present, is the index the first open must cover. Empty hits do not clear this map.
+    opened_paragraphs: std::sync::Mutex<BTreeMap<String, BTreeSet<u64>>>,
+    /// Unread hits from the latest non-empty keyword index, including new
+    /// paragraphs of an opened source. Each page must cover its hit.
+    /// Empty hits do not clear this map.
     pending_hits: std::sync::Mutex<BTreeMap<String, Option<u64>>>,
     /// One successful keyword index with a non-empty keyword and no source id.
     keyword_probed: AtomicBool,
@@ -148,6 +152,13 @@ impl ReportBridge {
         args: Value,
         metadata: Option<ToolCallMetadata>,
     ) -> Result<Value> {
+        // Admission and returned-page bookkeeping must cover the same call,
+        // including parallel host tool requests from one model turn.
+        let _source_call = if id == "inquiry.article_source" && self.output_slot == "analysis" {
+            Some(self.source_calls.lock().await)
+        } else {
+            None
+        };
         let source_id = args["source_id"]
             .as_str()
             .filter(|value| !value.is_empty())
@@ -178,6 +189,15 @@ impl ReportBridge {
             };
             if id == "inquiry.article_source" && self.output_slot == "analysis" {
                 if let Some(source_id) = source_id {
+                    let body = result.get("result").unwrap_or(&result);
+                    if let Some(paragraphs) = body["paragraphs"].as_array() {
+                        self.opened_paragraphs
+                            .lock()
+                            .expect("opened paragraphs")
+                            .entry(source_id.clone())
+                            .or_default()
+                            .extend(paragraphs.iter().filter_map(|p| p["paragraph"].as_u64()));
+                    }
                     let mut opened = self.opened_sources.lock().expect("opened sources");
                     opened.insert(source_id.clone());
                     let filled = opened.len() == SYNTHESIS_SOURCE_READS as usize;
@@ -187,7 +207,9 @@ impl ReportBridge {
                         .expect("pending hits")
                         .remove(&source_id);
                     if filled && let Some(object) = result.as_object_mut() {
-                        object.insert("message".to_owned(), json!(SYNTHESIS_SUBMIT));
+                        object.insert("message".to_owned(), json!(
+                            "已打开16个不同来源，不能打开第17个来源。只可按关键词索引核查已打开来源的新命中段落，随后提交分析。"
+                        ));
                     }
                 } else if !keyword.is_empty() {
                     self.keyword_probed.store(true, Ordering::Release);
@@ -197,7 +219,17 @@ impl ReportBridge {
                         let opened = self.opened_sources.lock().expect("opened sources");
                         let pending = ids
                             .into_iter()
-                            .filter(|(id, _)| !opened.contains(id))
+                            .filter(|(id, paragraph)| {
+                                !opened.contains(id)
+                                    || paragraph.is_some_and(|paragraph| {
+                                        !self
+                                            .opened_paragraphs
+                                            .lock()
+                                            .expect("opened paragraphs")
+                                            .get(id)
+                                            .is_some_and(|read| read.contains(&paragraph))
+                                    })
+                            })
                             .collect();
                         drop(opened);
                         *self.pending_hits.lock().expect("pending hits") = pending;
@@ -272,6 +304,19 @@ impl ReportBridge {
             .filter(|value| !value.is_empty())?;
         let opened = self.opened_sources.lock().expect("opened sources");
         if opened.contains(source_id) {
+            let pending = self.pending_hits.lock().expect("pending hits");
+            if let Some(Some(paragraph)) = pending.get(source_id) {
+                let already_read = self
+                    .opened_paragraphs
+                    .lock()
+                    .expect("opened paragraphs")
+                    .get(source_id)
+                    .is_some_and(|read| read.contains(paragraph));
+                if !already_read {
+                    return (!page_covers(args, *paragraph))
+                        .then(|| paragraph_refusal(source_id, *paragraph));
+                }
+            }
             if opened.len() >= SYNTHESIS_SOURCE_READS as usize {
                 return Some(model_refusal(SYNTHESIS_SUBMIT));
             }
@@ -521,7 +566,9 @@ impl ReviseGuard {
             report_written: AtomicBool::new(false),
             host_written: AtomicBool::new(false),
             slot: Mutex::new(()),
+            source_calls: Mutex::new(()),
             opened_sources: std::sync::Mutex::new(BTreeSet::new()),
+            opened_paragraphs: std::sync::Mutex::new(BTreeMap::new()),
             pending_hits: std::sync::Mutex::new(BTreeMap::new()),
             keyword_probed: AtomicBool::new(false),
         });
@@ -771,7 +818,9 @@ mod tests {
             report_written: AtomicBool::new(false),
             host_written: AtomicBool::new(false),
             slot: Mutex::new(()),
+            source_calls: Mutex::new(()),
             opened_sources: std::sync::Mutex::new(BTreeSet::new()),
+            opened_paragraphs: std::sync::Mutex::new(BTreeMap::new()),
             pending_hits: std::sync::Mutex::new(BTreeMap::new()),
             keyword_probed: AtomicBool::new(false),
         }
@@ -1283,8 +1332,8 @@ mod tests {
                     if self.stop_at_cap && index + 1 == SYNTHESIS_SOURCE_READS {
                         let message = value["message"].as_str().unwrap_or("");
                         assert!(
-                            message.contains("请立刻根据已读段落提交分析"),
-                            "the read that fills the cap returns the submit sentence"
+                            message.contains("新命中段落"),
+                            "the read that fills the cap permits targeted depth only"
                         );
                         assert_ne!(value["code"], "rejected");
                         assert_eq!(value["ok"], true);
@@ -1920,7 +1969,7 @@ mod tests {
                     .unwrap();
                 if index == SYNTHESIS_SOURCE_READS {
                     let message = value["message"].as_str().unwrap_or("");
-                    assert!(message.contains("请立刻根据已读段落提交分析"));
+                    assert!(message.contains("新命中段落"));
                     assert_ne!(value["code"], "rejected");
                 }
             }
@@ -2170,10 +2219,23 @@ mod tests {
                         json!({"result": {"hits": [{"source_id": "r1s3", "paragraph": 25}]}}),
                     );
                 }
+                if matches!(keyword, "selected time" | "action event") {
+                    let paragraph = if keyword == "selected time" { 81 } else { 100 };
+                    return Ok(
+                        json!({"result": {"hits": [{"source_id": "r1s3", "paragraph": paragraph}]}}),
+                    );
+                }
                 return Ok(json!({"result": {"hits": []}}));
             }
+            tokio::task::yield_now().await;
             self.reads.fetch_add(1, Ordering::Release);
-            Ok(json!({"ok": true}))
+            let start = args["start"].as_u64().unwrap_or(0);
+            let limit = args["limit"].as_u64().unwrap_or(5);
+            Ok(
+                json!({"result": {"paragraphs": (start..start+limit).map(|paragraph|
+                json!({"paragraph": paragraph, "text": "saved paragraph"})
+            ).collect::<Vec<_>>()}}),
+            )
         }
     }
 
@@ -2296,5 +2358,174 @@ mod tests {
         assert!(matches!(outcome, ExecutionOutcome::Completed { .. }));
         assert_eq!(tools.reads.load(Ordering::Acquire), 3);
         assert_eq!(tools.keyword_calls.load(Ordering::Acquire), 4);
+    }
+    struct TargetedDepth;
+    #[async_trait]
+    impl Executor for TargetedDepth {
+        fn capabilities(&self) -> ExecutorCapabilities {
+            ExecutorCapabilities::MANAGED
+        }
+        async fn execute(
+            &self,
+            _: Invocation,
+            tools: Arc<dyn ToolBridge>,
+            _: CancellationToken,
+        ) -> ExecutionOutcome {
+            tools
+                .call("inquiry.article_source", json!({"keyword": "trigram"}))
+                .await
+                .unwrap();
+            tools
+                .call(
+                    "inquiry.article_source",
+                    json!({"source_id":"r1s3","start":25}),
+                )
+                .await
+                .unwrap();
+            tools
+                .call(
+                    "inquiry.article_source",
+                    json!({"keyword": "selected time"}),
+                )
+                .await
+                .unwrap();
+            let wrong = tools
+                .call(
+                    "inquiry.article_source",
+                    json!({"source_id":"r1s3","start":25}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                wrong["ok"], false,
+                "a new hit does not authorize an unrelated window"
+            );
+            tools
+                .call(
+                    "inquiry.article_source",
+                    json!({"source_id":"r1s3","start":79,"limit":5}),
+                )
+                .await
+                .unwrap();
+            tools
+                .call(
+                    "inquiry.article_source",
+                    json!({"keyword": "selected time"}),
+                )
+                .await
+                .unwrap();
+            let duplicate = tools
+                .call(
+                    "inquiry.article_source",
+                    json!({"source_id":"r1s3","start":81}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                duplicate["ok"], false,
+                "an already returned paragraph cannot be reopened"
+            );
+            for source in 4..=18 {
+                tools
+                    .call(
+                        "inquiry.article_source",
+                        json!({"source_id":format!("r1s{source}")}),
+                    )
+                    .await
+                    .unwrap();
+            }
+            let full = tools
+                .call("inquiry.article_source", json!({"source_id":"r1s19"}))
+                .await
+                .unwrap();
+            assert_eq!(full["ok"], false);
+            tools
+                .call("inquiry.article_source", json!({"keyword": "action event"}))
+                .await
+                .unwrap();
+            let deep = tools
+                .call(
+                    "inquiry.article_source",
+                    json!({"source_id":"r1s3","start":100}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(deep["result"]["paragraphs"][0]["paragraph"], 100);
+            ExecutionOutcome::Completed { usage: json!({}) }
+        }
+    }
+    #[tokio::test]
+    async fn synthesis_opens_new_hit_paragraphs_in_an_existing_source_even_at_the_source_cap() {
+        let tools = Arc::new(ParagraphTools {
+            reads: AtomicU32::new(0),
+            keyword_calls: AtomicU32::new(0),
+        });
+        // This fixture accepts only source reads; use an executor that ends before writing.
+        let bridge = ReportBridge {
+            inner: tools.clone(),
+            output_slot: "analysis",
+            report_written: AtomicBool::new(false),
+            host_written: AtomicBool::new(false),
+            slot: Mutex::new(()),
+            source_calls: Mutex::new(()),
+            opened_sources: std::sync::Mutex::new(BTreeSet::new()),
+            opened_paragraphs: std::sync::Mutex::new(BTreeMap::new()),
+            pending_hits: std::sync::Mutex::new(BTreeMap::new()),
+            keyword_probed: AtomicBool::new(false),
+        };
+        let result = TargetedDepth
+            .execute(
+                invocation(Vec::new()),
+                Arc::new(bridge),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(result, ExecutionOutcome::Completed { .. }));
+        assert_eq!(tools.reads.load(Ordering::Acquire), 18);
+    }
+    #[tokio::test]
+    async fn concurrent_reads_of_one_new_hit_reach_the_source_only_once() {
+        let tools = Arc::new(ParagraphTools {
+            reads: AtomicU32::new(0),
+            keyword_calls: AtomicU32::new(0),
+        });
+        let guard = ReportBridge {
+            inner: tools.clone(),
+            output_slot: "analysis",
+            report_written: AtomicBool::new(false),
+            host_written: AtomicBool::new(false),
+            slot: Mutex::new(()),
+            source_calls: Mutex::new(()),
+            opened_sources: std::sync::Mutex::new(BTreeSet::new()),
+            opened_paragraphs: std::sync::Mutex::new(BTreeMap::new()),
+            pending_hits: std::sync::Mutex::new(BTreeMap::new()),
+            keyword_probed: AtomicBool::new(false),
+        };
+        guard
+            .call("inquiry.article_source", json!({"keyword":"trigram"}))
+            .await
+            .unwrap();
+        guard
+            .call(
+                "inquiry.article_source",
+                json!({"source_id":"r1s3","start":25}),
+            )
+            .await
+            .unwrap();
+        guard
+            .call("inquiry.article_source", json!({"keyword":"selected time"}))
+            .await
+            .unwrap();
+        let args = json!({"source_id":"r1s3","start":81});
+        let (left, right) = tokio::join!(
+            guard.call("inquiry.article_source", args.clone()),
+            guard.call("inquiry.article_source", args),
+        );
+        let accepted = [left.unwrap(), right.unwrap()]
+            .iter()
+            .filter(|v| v["result"]["paragraphs"].is_array())
+            .count();
+        assert_eq!(accepted, 1);
+        assert_eq!(tools.reads.load(Ordering::Acquire), 2);
     }
 }

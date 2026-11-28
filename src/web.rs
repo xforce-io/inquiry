@@ -22,6 +22,7 @@ pub struct Host {
     pub session: String,
     pub web_dir: PathBuf,
     pub search_provider: &'static str,
+    pub goal_limits: GoalLimits,
 }
 pub fn router(host: Host) -> Router {
     let api = Router::new()
@@ -196,7 +197,7 @@ async fn start(State(host): State<Host>, Json(req): Json<Start>) -> ApiResult {
                             max_planning_ms: 540_000,
                             template_ref: Some(crate::orchestration::TEMPLATE.into()),
                         },
-                        limits: crate::orchestration::limits(),
+                        limits: host.goal_limits.clone(),
                         parent_goal_id: req.parent_goal_id,
                         imports: vec![],
                     },
@@ -228,7 +229,7 @@ async fn start(State(host): State<Host>, Json(req): Json<Start>) -> ApiResult {
 }
 async fn health(State(host): State<Host>) -> Json<Value> {
     Json(
-        json!({"ready":true,"build":env!("INQUIRY_BUILD_SHA"),"taskloop_revision":crate::TASKLOOP_REVISION,"method_version":crate::ARTICLE_METHOD_VERSION,"search_provider":host.search_provider,"dns_mode":crate::net::dns_mode().ok()}),
+        json!({"ready":true,"build":env!("INQUIRY_BUILD_SHA"),"taskloop_revision":crate::TASKLOOP_REVISION,"method_version":crate::ARTICLE_METHOD_VERSION,"goal_max_wall_ms":host.goal_limits.max_wall_ms,"search_provider":host.search_provider,"dns_mode":crate::net::dns_mode().ok()}),
     )
 }
 async fn goal_snapshot(host: &Host, id: &str) -> Result<Option<GoalSnapshot>> {

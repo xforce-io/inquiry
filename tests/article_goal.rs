@@ -1468,6 +1468,7 @@ impl HttpFixture {
             session: "goal-test".into(),
             web_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("web/dist"),
             search_provider: "duckduckgo-html",
+            goal_limits: inquiry::orchestration::limits(),
         });
         Self {
             _dir: dir,
@@ -2039,6 +2040,7 @@ async fn browser_goal_host() {
         session: uuid::Uuid::new_v4().to_string(),
         web_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("web/dist"),
         search_provider: "duckduckgo-html",
+        goal_limits: inquiry::orchestration::limits(),
     });
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
