@@ -340,3 +340,21 @@ async fn native_search_is_explicit_and_freezes_the_separate_discovery_binding_wi
     runtime.shutdown().await.unwrap();
     assert!(!f.root.path().join("native-config/auth.json").exists());
 }
+
+#[test]
+fn writing_budget_is_explicit_and_stays_inside_the_goal_limit() {
+    let mut f = ConfigFixture::new();
+    f.value["article_writing_budget"] = json!({"draft_ms":600000,"revise_ms":450000});
+    f.load().unwrap();
+    for invalid in [
+        json!({"draft_ms":0,"revise_ms":450000}),
+        json!({"draft_ms":90000,"revise_ms":450000}),
+        json!({"draft_ms":1800001,"revise_ms":450000}),
+        json!({"draft_ms":600000,"revise_ms":1800001}),
+        json!({"draft_ms":600000}),
+        json!({"draft_ms":600000,"revise_ms":450000,"unknown":true}),
+    ] {
+        f.value["article_writing_budget"] = invalid;
+        assert_eq!(f.error().code, "input_invalid");
+    }
+}

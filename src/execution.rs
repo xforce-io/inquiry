@@ -21,6 +21,8 @@ struct ExecutionConfig {
     reuse_native_login: bool,
     #[serde(default)]
     native_search: bool,
+    #[serde(default)]
+    article_writing_budget: crate::orchestration::WritingBudget,
     trace: TraceConfig,
 }
 #[derive(Deserialize)]
@@ -193,6 +195,7 @@ pub struct ExecutionSetup {
     trace: TraceOptions,
     policy: TracePolicy,
     binding: String,
+    writing: crate::orchestration::WritingBudget,
 }
 impl ExecutionSetup {
     pub fn load(path: &Path, data: &Path) -> Result<Self> {
@@ -202,6 +205,17 @@ impl ExecutionSetup {
                 .map_err(|_| invalid("/execution/config", "执行配置不是有效且无重复字段的JSON"))?,
         )
         .map_err(|_| invalid("/execution/config", "执行配置字段缺失或不受支持"))?;
+        let writing = config.article_writing_budget;
+        for ms in [writing.draft_ms, writing.revise_ms] {
+            if ms <= crate::article::revise::REVISE_FINALIZE_BEFORE_MS
+                || ms > crate::orchestration::limits().max_active_ms
+            {
+                return Err(invalid(
+                    "/execution/article_writing_budget",
+                    "写作时限须大于交卷保留时间且不超过Goal活动时间上限",
+                ));
+            }
+        }
         let node = absolute_file(&config.node)?;
         let cli = absolute_file(&config.milkie_cli)?;
         let connection = absolute_file(&config.connection_file)?;
@@ -353,6 +367,7 @@ impl ExecutionSetup {
                 filter: None,
             },
             binding,
+            writing,
         })
     }
     pub fn search_provider(&self) -> &'static str {
@@ -376,7 +391,8 @@ impl ExecutionSetup {
         } else {
             crate::orchestration::bindings(self.executor, version)
         };
-        let (registry, options) = crate::orchestration::registry(root, &bindings)?;
+        let (registry, options) =
+            crate::orchestration::registry_with_writing_budget(root, &bindings, self.writing)?;
         let digest = registry.profile_digest(crate::orchestration::PROFILE)?;
         let runtime = Runtime::open_orchestrated(
             crate::budget::runtime_options(data.join("taskloop")),

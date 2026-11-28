@@ -6,6 +6,21 @@ use taskloop::*;
 
 pub const PROFILE: &str = "inquiry-article@2";
 pub const TEMPLATE: &str = "inquiry-article@2";
+/// Explicit writing time allocation within the existing Goal budget.
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WritingBudget {
+    pub draft_ms: u64,
+    pub revise_ms: u64,
+}
+impl Default for WritingBudget {
+    fn default() -> Self {
+        Self {
+            draft_ms: 300_000,
+            revise_ms: 300_000,
+        }
+    }
+}
 pub fn limits() -> GoalLimits {
     GoalLimits {
         max_wall_ms: 1_800_000,
@@ -268,6 +283,13 @@ pub fn registry(
     root: &Path,
     bindings: &HostBindings,
 ) -> Result<(OrchestrationRegistry, OrchestrationOptions)> {
+    registry_with_writing_budget(root, bindings, WritingBudget::default())
+}
+pub fn registry_with_writing_budget(
+    root: &Path,
+    bindings: &HostBindings,
+    writing: WritingBudget,
+) -> Result<(OrchestrationRegistry, OrchestrationOptions)> {
     let native = bindings.executors.contains_key("article.discovery");
     let mut r = OrchestrationRegistry::new();
     for name in [
@@ -463,7 +485,7 @@ pub fn registry(
         }
         if id == "article-analysis" {
             instruction.push_str(&format!(
-                " Synthesis may open {} distinct saved sources. A source index call does not count. Before opening any saved source, call a keyword index once: non-empty keyword and no source_id. The host refuses a page until that call succeeds. A source index without a keyword does not satisfy it. A keyword index lists matching saved sources and does not count. When a hit names a paragraph, the first open of that source must cover it: no in-page keyword, and start through start+limit must include that paragraph. A refused open does not count as read. Open every still-unread source from the latest non-empty keyword result before any source it did not name; the host refuses the other page. An empty keyword result does not cancel that list. Reading a source again is refused while another saved source is still unread. Do not record a gap for a saved source you have not opened. After the host refuses further sources, submit the analysis from paragraphs already read. The read that reaches that cap still returns its paragraphs and includes this sentence: {}. Treat that sentence as the host refusing further sources, and submit from paragraphs already read, including that page. Do not wait for another source read. Unmeasured local results are limitations, not gaps.",
+                " Synthesis may open {} distinct saved sources. A source index call does not count. Before opening any saved source, call a keyword index once: non-empty keyword and no source_id. The host refuses a page until that call succeeds. A source index without a keyword does not satisfy it. A keyword index lists matching saved sources and does not count. When a hit names a paragraph, the first open of that source must cover it: no in-page keyword, and start through start+limit must include that paragraph. A refused open does not count as read. Open every still-unread hit paragraph from the latest non-empty keyword result before any new source it did not name; the host refuses the other page. An empty keyword result does not cancel that list. Reading a source again without a fresh keyword hit on an unread paragraph is refused. For a long source, use a targeted keyword index to locate each still-unread mechanism, then open a page covering that exact hit. An index hit on an already returned paragraph does not authorize another read. Do not record a gap for a saved source you have not opened. After the host refuses further sources, submit the analysis from paragraphs already read. The read that reaches the distinct-source cap still returns its paragraphs. After that cap, a fresh keyword hit may only authorize an unread paragraph of an already opened source. Do not open a seventeenth source. Within the time and tool budget, finish targeted checks of the required mechanisms, then submit. The host refuses further reads at the finalize window with: {}. Unmeasured local results are limitations, not gaps.",
                 article::revise::SYNTHESIS_SOURCE_READS,
                 article::revise::SYNTHESIS_SUBMIT
             ));
@@ -472,6 +494,8 @@ pub fn registry(
             instruction.push_str(clause);
         }
         let ms = match (native, id) {
+            (_, "article-draft") => writing.draft_ms,
+            (_, "article-revise") => writing.revise_ms,
             (true, "article-scope") => 300000,
             (true, "article-analysis") => 450000,
             _ => ms,
@@ -842,7 +866,9 @@ mod tests {
             article::revise::SYNTHESIS_SOURCE_READS
         )));
         assert!(analysis.contains(article::revise::SYNTHESIS_SUBMIT));
-        assert!(analysis.contains("The read that reaches that cap still returns its paragraphs"));
+        assert!(analysis.contains(
+            "The read that reaches the distinct-source cap still returns its paragraphs"
+        ));
         assert_eq!(article::revise::SYNTHESIS_SOURCE_READS, 16);
         assert_eq!(analysis_ms, 450_000);
         assert_eq!(limits().max_active_ms, 1_800_000);
@@ -900,5 +926,27 @@ mod tests {
             q1["pass_condition"],
             "Original question and every substantive required subquestion are answered, with honest supported limits; no substitution or deferred essential comparison."
         );
+    }
+    #[test]
+    fn explicit_writing_budget_changes_only_writing_and_keeps_goal_limits() {
+        let agent = Arc::new(Idle);
+        let bindings =
+            native_bindings(agent.clone(), agent.clone(), agent, "writing-budget".into());
+        let (_, options) = registry_with_writing_budget(
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            &bindings,
+            WritingBudget {
+                draft_ms: 600_000,
+                revise_ms: 450_000,
+            },
+        )
+        .unwrap();
+        assert_eq!(registered("article-draft@2").1, 600_000);
+        assert_eq!(registered("article-revise@2").1, 450_000);
+        assert_eq!(registered("article-initial-analysis").1, 300_000);
+        assert_eq!(registered("article-analysis").1, 450_000);
+        assert_eq!(registered("article-semantic").1, 240_000);
+        assert_eq!(options.limits.max_wall_ms, 1_800_000);
+        assert_eq!(options.limits.max_active_ms, 1_800_000);
     }
 }

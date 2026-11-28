@@ -4,6 +4,8 @@
 
 TypeScript Web → 薄 Rust Web 宿主 → TaskLoop Rust crate。Inquiry 提供研究 Skill、Playbook/Schema、公开网页工具与领域质量检查；TaskLoop 封装执行、状态推进、产物接纳、隔离和故障处理。应用不读取框架内部表，不建设第二套执行状态机。
 
+详细报告可在执行配置中显式设置 `article_writing_budget: {"draft_ms":600000,"revise_ms":450000}`。省略时两者均为300000毫秒。每项须大于90000毫秒且不超过1800000毫秒，整次研究仍以30分钟为上限。
+
 ## 本地运行
 
 需要 Rust 1.91.1+、Node 20.19+、curl、Codex CLI **0.166.0** 和固定 Milkie CLI 构建（Goal 协议构建 `2eb8d9aaaf0daa1efff8feabf06f6e9c874e8e3e`，Milkie #283候选，尚未合入；未发布包）。研究执行登记两档：较高档 `gpt-6.1-sol/high`，较低档 `gpt-6-astra/medium`。Playbook 把分析绑到较高档，其余工作状态绑到较低档；任务事实为 `difficulty=hard` 时，Inquiry 把较低档状态改选较高档。TaskLoop 不判断难易，流程定义没有模型字段。工具调用预算仍是分析 80 次、其余工作状态 40 次。未登记的模型或推理强度被拒绝，没有执行器回退。当前代码固定 TaskLoop `6a2483aa101d7f73f49f842d44db19286a9d01bc`，通过公开 Goal/DAG 接口运行方法 0.4.5；精确依赖以 Cargo.toml/Cargo.lock 为准。原生 Codex 还需要同版本的 `codex-code-mode-host` 辅助二进制，两者通过任务专用 PATH 选择。
