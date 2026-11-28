@@ -290,6 +290,14 @@ pub fn registry_with_writing_budget(
     bindings: &HostBindings,
     writing: WritingBudget,
 ) -> Result<(OrchestrationRegistry, OrchestrationOptions)> {
+    registry_with_stage_budgets(root, bindings, writing, None)
+}
+pub fn registry_with_stage_budgets(
+    root: &Path,
+    bindings: &HostBindings,
+    writing: WritingBudget,
+    synthesis_ms: Option<u64>,
+) -> Result<(OrchestrationRegistry, OrchestrationOptions)> {
     let native = bindings.executors.contains_key("article.discovery");
     let mut r = OrchestrationRegistry::new();
     for name in [
@@ -501,7 +509,7 @@ pub fn registry_with_writing_budget(
             (_, "article-draft") => writing.draft_ms,
             (_, "article-revise") => writing.revise_ms,
             (true, "article-scope") => 300000,
-            (true, "article-analysis") => 450000,
+            (_, "article-analysis") => synthesis_ms.unwrap_or(if native { 450000 } else { ms }),
             _ => ms,
         };
         let stage_policy = policy(id, ms, calls);
@@ -952,5 +960,36 @@ mod tests {
         assert_eq!(registered("article-semantic").1, 240_000);
         assert_eq!(options.limits.max_wall_ms, 1_800_000);
         assert_eq!(options.limits.max_active_ms, 1_800_000);
+    }
+    #[test]
+    fn explicit_synthesis_budget_changes_only_synthesis_in_both_modes() {
+        for native in [false, true] {
+            let agent = Arc::new(Idle);
+            let host = if native {
+                native_bindings(
+                    agent.clone(),
+                    agent.clone(),
+                    agent,
+                    "synthesis-budget".into(),
+                )
+            } else {
+                bindings(agent, "synthesis-budget".into())
+            };
+            let (_, options) = registry_with_stage_budgets(
+                Path::new(env!("CARGO_MANIFEST_DIR")),
+                &host,
+                WritingBudget::default(),
+                Some(900_000),
+            )
+            .unwrap();
+            assert_eq!(registered("article-analysis").1, 900_000);
+            if native {
+                assert_eq!(registered("article-initial-analysis").1, 300_000);
+            }
+            assert_eq!(registered("article-draft@2").1, 300_000);
+            assert_eq!(registered("article-revise@2").1, 300_000);
+            assert_eq!(registered("article-semantic").1, 240_000);
+            assert_eq!(options.limits.max_wall_ms, 1_800_000);
+        }
     }
 }

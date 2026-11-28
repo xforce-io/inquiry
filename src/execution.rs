@@ -25,6 +25,8 @@ struct ExecutionConfig {
     article_writing_budget: crate::orchestration::WritingBudget,
     #[serde(default)]
     article_goal_ms: Option<u64>,
+    #[serde(default)]
+    article_synthesis_ms: Option<u64>,
     trace: TraceConfig,
 }
 #[derive(Deserialize)]
@@ -199,6 +201,7 @@ pub struct ExecutionSetup {
     binding: String,
     writing: crate::orchestration::WritingBudget,
     goal_ms: u64,
+    synthesis_ms: Option<u64>,
 }
 impl ExecutionSetup {
     pub fn load(path: &Path, data: &Path) -> Result<Self> {
@@ -218,6 +221,14 @@ impl ExecutionSetup {
             ));
         }
         let writing = config.article_writing_budget;
+        if config.article_synthesis_ms.is_some_and(|ms| {
+            ms <= crate::article::revise::REVISE_FINALIZE_BEFORE_MS || ms > goal_ms
+        }) {
+            return Err(invalid(
+                "/execution/article_synthesis_ms",
+                "综合时限须大于交卷保留时间且不超过Goal活动时间上限",
+            ));
+        }
         for ms in [writing.draft_ms, writing.revise_ms] {
             if ms <= crate::article::revise::REVISE_FINALIZE_BEFORE_MS || ms > goal_ms {
                 return Err(invalid(
@@ -379,6 +390,7 @@ impl ExecutionSetup {
             binding,
             writing,
             goal_ms,
+            synthesis_ms: config.article_synthesis_ms,
         })
     }
     pub fn goal_limits(&self) -> GoalLimits {
@@ -416,8 +428,12 @@ impl ExecutionSetup {
             .expect("local grant");
         grant.limits.max_wall_ms = goal_limits.max_wall_ms;
         grant.limits.max_active_ms = goal_limits.max_active_ms;
-        let (registry, mut options) =
-            crate::orchestration::registry_with_writing_budget(root, &bindings, self.writing)?;
+        let (registry, mut options) = crate::orchestration::registry_with_stage_budgets(
+            root,
+            &bindings,
+            self.writing,
+            self.synthesis_ms,
+        )?;
         options.limits = goal_limits.clone();
         options
             .grants

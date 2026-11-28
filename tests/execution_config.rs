@@ -381,3 +381,17 @@ async fn explicit_goal_time_reaches_the_runtime_and_stays_within_host_bounds() {
         assert_eq!(f.error().path, "/execution/article_goal_ms");
     }
 }
+
+#[test]
+fn explicit_synthesis_time_stays_inside_the_goal_limit() {
+    let mut f = ConfigFixture::new();
+    f.value["article_synthesis_ms"] = json!(900000);
+    f.load().unwrap();
+    for ms in [0, 90000, 1800001] {
+        f.value["article_synthesis_ms"] = json!(ms);
+        assert_eq!(f.error().path, "/execution/article_synthesis_ms");
+    }
+    f.value["article_goal_ms"] = json!(3600000);
+    f.value["article_synthesis_ms"] = json!(3000000);
+    f.load().unwrap();
+}
