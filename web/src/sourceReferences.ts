@@ -43,11 +43,13 @@ export function takeSourceMention(text: string, index: number): { mention: Sourc
     ranges.push({ start: Number(first[1]), end: Number(first[2] ?? first[1]) });
     end += first[0].length;
     let next: RegExpMatchArray | null;
-    while ((next = text.slice(end).match(/^[、,，]\s*p?(\d+)(?:\s*[–—-]\s*(\d+))?/))) {
+    while ((next = text.slice(end).match(/^\s*[、,，]\s*p?(\d+)(?:\s*[–—-]\s*(\d+))?/))) {
       ranges.push({ start: Number(next[1]), end: Number(next[2] ?? next[1]) });
       end += next[0].length;
     }
-    if (/^(?:[–—~～/\-]|\.\d|[A-Za-z0-9_])/.test(text.slice(end)) || /^[、,，]\s*(?:p|[+−\-]|\.\d)/.test(text.slice(end))) return null;
+    const remaining = text.slice(end);
+    const continuation = remaining.trimStart();
+    if (/^[A-Za-z0-9_]/.test(remaining) || /^(?:[–—~～/\-]|\.\s*(?:\d|\.))/.test(continuation) || /^[、,，]\s*(?:p|[+−\-]|\.\d)/.test(continuation)) return null;
   }
   const round = match[1] === undefined ? undefined : match[1] === '一' ? 1 : match[1] === '二' ? 2 : /^[1-9]\d*$/.test(match[1]) ? Number(match[1]) : null;
   return { mention: { original: text.slice(index, end), sourceId: match[2], round, ranges }, end };

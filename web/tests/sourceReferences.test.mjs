@@ -43,10 +43,11 @@ test('ambiguous source IDs never choose a package by order', () => {
 });
 
 test('malformed coordinates never fall back to a document or a valid prefix', () => {
-  for (const text of ['r2s3 p-1', 'r2s3 p+1', 'r2s3 p1.5', 'r2s3 p1e3', 'r2s3 p24/26', 'r2s3 p24~26', 'r2s3 p24–26、p-1', 'r2s3 p24–26、p1.5', 'r2s3 p24–26、-1']) {
+  for (const text of ['r2s3 p-1', 'r2s3 p+1', 'r2s3 p1.5', 'r2s3 p1e3', 'r2s3 p24/26', 'r2s3 p24~26', 'r2s3 p24–26、p-1', 'r2s3 p24–26、p1.5', 'r2s3 p24–26、-1', 'r2s3 p24 –', 'r2s3 p24 /26', 'r2s3 p24–26 、p-1', 'r2s3 p1 .5']) {
     assert.equal(takeSourceMention(text, 0), null, text);
     assert.equal(splitInline(text).some(p => p.kind === 'source'), false, text);
   }
+  assert.deepEqual(mention('r2s3 p24 – 26 、 p30 – 31').ranges, [{ start: 24, end: 26 }, { start: 30, end: 31 }]);
 });
 
 test('unusable sources, mismatched facts and malformed paragraphs are not linked', () => {
