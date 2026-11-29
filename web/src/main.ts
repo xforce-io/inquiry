@@ -77,6 +77,7 @@ function latest<T>(data:View,slot:string):T|null {const found=data.outputs.filte
 function titleOf(question:string){const explicit=question.match(/(?:^|\n)问题[：:]\s*([^\n]+)/);const text=explicit?.[1]||question.split('\n').find(s=>s.trim())||'研究';return text.length>180?text.slice(0,180)+'…':text;}
 function stateText(s:Snapshot){if(s.status==='waiting'&&s.current_state==='await_search')return '搜索服务暂不可用';if(s.status==='completed'&&s.business_outcome==='search_unavailable')return '搜索服务暂不可用 · 阶段成果';if(s.status==='completed')return s.business_outcome==='report_ready'?'报告就绪':'资料不足 · 阶段成果';return ({running:'研究进行中',created:'等待开始',waiting:'等待补充资料',blocked:'研究已阻塞',failed:'研究未完成',cancelling:'正在确认停止',cancelled:'已停止'} as Record<string,string>)[s.status]||'状态待核对';}
 function researchError(error:NonNullable<Snapshot['error']>){
+ if(error.code==='planning_timeout')return '研究规划期限已到，后续研究尚未开始。原问题已保留，可补齐信息后新建研究。';
  const slot=error.path?.match(/^\/outputs\/([^/]+)/)?.[1];
  if(error.code==='artifact_invalid'&&slot){const names:Record<string,string>={plan:'研究计划',candidates:'候选来源',materials:'留存资料',catalogue:'资料整理',analysis:'分析证据',report:'报告'};return `本阶段未提交可接纳的${names[slot]||'成果'}，研究未完成。已有成果仍保留；可调整范围后新建研究。`;}
  if(/[\u3400-\u9fff]/.test(error.message))return error.message;
