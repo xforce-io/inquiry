@@ -162,34 +162,43 @@ fn explicit_native_binary_enforces_high_without_mutating_shared_configuration() 
     let before = b"model_reasoning_effort='medium'\n";
     std::fs::write(&config, before).unwrap();
     f.load().unwrap();
-    let launcher = std::fs::read_dir(f.root.path().join("data"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|p| {
-            p.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("codex-launcher-")
-        })
-        .unwrap()
-        .join("codex");
-    let output = std::process::Command::new(&launcher)
-        .arg("--version")
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert_eq!(
-        String::from_utf8(output.stdout)
+    let mut launchers = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(f.root.path().join("data")).unwrap() {
+        let path = entry.unwrap().path();
+        if !path
+            .file_name()
             .unwrap()
-            .lines()
-            .collect::<Vec<_>>(),
-        ["-c", "model_reasoning_effort=\"high\"", "--version"]
+            .to_string_lossy()
+            .starts_with("codex-launcher-")
+        {
+            continue;
+        }
+        let launcher = path.join("codex");
+        let output = std::process::Command::new(&launcher)
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let argv = String::from_utf8(output.stdout).unwrap();
+        let arguments: Vec<_> = argv.lines().collect();
+        let ["-c", effort, "--version"] = arguments.as_slice() else {
+            panic!("unexpected native launcher arguments: {argv}");
+        };
+        assert!(launchers.insert((*effort).to_owned(), launcher).is_none());
+    }
+    assert_eq!(
+        launchers.keys().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "model_reasoning_effort=\"high\"",
+            "model_reasoning_effort=\"low\""
+        ]
     );
+    let launcher = &launchers["model_reasoning_effort=\"high\""];
     assert_eq!(std::fs::read(&config).unwrap(), before);
     assert!(!f.root.path().join("native-config/auth.json").exists());
     // A second assembly may reuse identical generated policy, never overwrite a replacement.
     f.load().unwrap();
-    std::fs::write(&launcher, "replacement").unwrap();
+    std::fs::write(launcher, "replacement").unwrap();
     assert_eq!(f.error().path, "/execution/codex");
 }
 
