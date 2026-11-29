@@ -1560,6 +1560,17 @@ impl Executor for Clarifying {
                 json!({"slot":"proposal","value":value})
             };
             tools.call("artifact.write", args).await.unwrap();
+            if sample && replies.is_empty() {
+                let later = tools
+                    .call(
+                        "artifact.write",
+                        json!({"kind":"clarify","understanding":"第二个候选",
+                            "question":"这条不应替换已经接纳的首问","impact":"核对同一轮只有一个结果"}),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(later["status"], "already_submitted");
+            }
             ExecutionOutcome::Completed {
                 usage: json!({"controlled_fixture":true}),
             }
@@ -1833,6 +1844,9 @@ async fn preparation_accepts_two_clarifications_before_it_can_be_approved() {
         let prompt = &view["clarification_prompts"][wait_id];
         assert!(prompt["understanding"].is_string());
         assert!(prompt["question"].is_string());
+        if i == 0 {
+            assert!(prompt["question"].as_str().unwrap().contains("在哪里遇到"));
+        }
         if let Some(previous) = last_wait.replace(wait_id.to_owned()) {
             assert_ne!(previous, wait_id);
             assert!(

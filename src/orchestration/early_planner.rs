@@ -2,6 +2,7 @@
 use super::*;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 pub(super) const EXECUTOR: &str = "article.early-planner";
@@ -25,7 +26,8 @@ pub(super) const INSTRUCTION: &str = concat!(
 );
 
 pub(super) const PREPARATION_INSTRUCTION: &str = concat!(
-    "Call the artifact.write tool shown in tool_mapping once, passing one proposal shape directly as its arguments. ",
+    "Call the artifact.write tool in tool_mapping once. Pass one result directly as arguments, as in proposal_examples. ",
+    "Those examples are format references; use only the current user's topic. ",
     "Do not wrap it in a slot or envelope. A text reply is discarded. Do not explain the task before calling. ",
     "Distinguish what the user has understood so far from what they want you to explain. ",
     "Read the original question, the explicitly supplied scope and the accepted signal_facts in order. ",
@@ -44,8 +46,9 @@ pub(super) const PREPARATION_INSTRUCTION: &str = concat!(
     "kind=alignment without optional follow-ups. Let the research choose examples when the user did not require specific ones. ",
     "Reflect their exact latest requirements in the outcome, scope, deliverables and completion tests. ",
     "For alignment include all fields in the shape. Use technical_research for explanations, decision_consulting for a choice. ",
-    "Map each required result once to actual work_nodes, output article and check semantic. Assign original or exact signal ",
-    "origins. Do not introduce new requirements, and apply planning feedback if present. ",
+    "Map each required result once to actual work_nodes, output article and check semantic. Cite the original question ",
+    "with an origin of kind=original, or a reply with kind=signal and its exact signal_id. Use only the fields for that kind. ",
+    "Do not introduce new requirements. Apply planning feedback if present. ",
     "For clarify write one brief question, short understanding, short impact and at most three optional choices. ",
     "Do not ask for checklist confirmation; the page will do that."
 );
@@ -223,6 +226,7 @@ fn invalid_template() -> Error {
 struct PlannerBridge {
     real: Arc<dyn ToolBridge>,
     frozen: FrozenInput,
+    preparation_submitted: Mutex<bool>,
 }
 
 impl PlannerBridge {
@@ -250,8 +254,15 @@ impl PlannerBridge {
         args: Value,
         metadata: Option<ToolCallMetadata>,
     ) -> Result<Value> {
-        // Rejected model submissions still pass through TaskLoop's admission and trace.
-        let (value, rejected) = match self.submission(id, args) {
+        let mut submitted = self.preparation_submitted.lock().await;
+        // Further calls are admitted and counted, but cannot replace the accepted preparation reply.
+        let replaced = *submitted;
+        let parsed = if replaced {
+            Err(invalid_reply())
+        } else {
+            self.submission(id, args)
+        };
+        let (value, rejected) = match parsed {
             Ok(value) => (value, None),
             Err(error) => (json!({"slot":"proposal","value":{}}), Some(error)),
         };
@@ -267,6 +278,19 @@ impl PlannerBridge {
                 ) =>
             {
                 Err(error)
+            }
+            _ if replaced => Ok(
+                json!({"status":"already_submitted","next":"End this turn. No further tool calls are needed."}),
+            ),
+            Ok(mut output) if rejected.is_none() && self.frozen.preparing() => {
+                *submitted = true;
+                if let Some(object) = output.as_object_mut() {
+                    object.insert(
+                        "next".into(),
+                        json!("End this turn. The preparation result is recorded."),
+                    );
+                }
+                Ok(output)
             }
             result => rejected.map_or(result, Err),
         }
@@ -370,30 +394,49 @@ impl Executor for EarlyPlanner {
                 };
             }
         };
-        let mut clarify_shape =
-            json!({"kind":"clarify","question":"string","choices":"string[]","impact":"string"});
-        if frozen.preparing() {
-            clarify_shape["understanding"] = json!("string");
-        }
         let work_nodes = frozen
             .template
             .nodes
             .keys()
             .filter(|id| !matches!(id.as_str(), alignment::NODE | APPROVAL_NODE))
             .collect::<Vec<_>>();
-        invocation.stage_input = json!({
-            "question": frozen.goal,
-            "work_nodes": work_nodes,
-            "planning_feedback": frozen.planning_feedback,
-            "proposal_shapes": [
-                clarify_shape,
-                {"kind":"alignment","value":{
-                    "purpose":"technical_research | decision_consulting",
-                    "basis":{"audience":"string|null","purpose":"string|null","deliverables":"string[]","scope":"string[]","non_goals":"string[]","constraints":"string[]","requirements":[{"id":"string","result":"string","completion":"string","origins":[{"kind":"original | input | signal | inference","field":"input only","signal_id":"signal only","basis":"inference only"}]}],"assumptions":"string[]","unknowns":[{"missing":"string","impact":"string"}]},
-                    "coverage":{"selection_reason":"string","requirements":[{"requirement_id":"string","work_nodes":"string[]","output":"article","check":"semantic"}]}
-                }}
-            ]
-        });
+        invocation.stage_input = if frozen.preparing() {
+            json!({
+                "question": frozen.goal,
+                "work_nodes": work_nodes,
+                "planning_feedback": frozen.planning_feedback,
+                "proposal_examples": [
+                    {"kind":"clarify",
+                     "understanding":"你想了解 Atlas，目前名字指向的产品或领域还不明确。",
+                     "question":"你在哪里看到 Atlas 这个名字，或者它是哪个领域的？",
+                     "impact":"先确认指代才能选择相关资料。"},
+                    {"kind":"alignment","value":{
+                        "purpose":"technical_research",
+                        "basis":{
+                            "audience":null,"purpose":"解释自动备份怎样支持恢复。",
+                            "deliverables":["带一个恢复例子的说明"],"scope":["自动备份和恢复"],
+                            "non_goals":[],"constraints":[],"assumptions":[],"unknowns":[],
+                            "requirements":[{"id":"R1","result":"读者理解如何用备份进行恢复","completion":"例子说明备份、恢复和校验三个动作","origins":[{"kind":"original"}]}]
+                        },
+                        "coverage":{"selection_reason":"用证据支持备份与恢复流程。","requirements":[{"requirement_id":"R1","work_nodes":["scope","collect","revise"],"output":"article","check":"semantic"}]}
+                    }}
+                ]
+            })
+        } else {
+            json!({
+                "question": frozen.goal,
+                "work_nodes": work_nodes,
+                "planning_feedback": frozen.planning_feedback,
+                "proposal_shapes": [
+                    {"kind":"clarify","question":"string","choices":"string[]","impact":"string"},
+                    {"kind":"alignment","value":{
+                        "purpose":"technical_research | decision_consulting",
+                        "basis":{"audience":"string|null","purpose":"string|null","deliverables":"string[]","scope":"string[]","non_goals":"string[]","constraints":"string[]","requirements":[{"id":"string","result":"string","completion":"string","origins":[{"kind":"original | input | signal | inference","field":"input only","signal_id":"signal only","basis":"inference only"}]}],"assumptions":"string[]","unknowns":[{"missing":"string","impact":"string"}]},
+                        "coverage":{"selection_reason":"string","requirements":[{"requirement_id":"string","work_nodes":"string[]","output":"article","check":"semantic"}]}
+                    }}
+                ]
+            })
+        };
         invocation.output_schemas.insert(
             "proposal".into(),
             json!({
@@ -408,6 +451,7 @@ impl Executor for EarlyPlanner {
                 Arc::new(PlannerBridge {
                     real: tools,
                     frozen,
+                    preparation_submitted: Mutex::new(false),
                 }),
                 cancel,
                 observer,
