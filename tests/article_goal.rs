@@ -1494,23 +1494,56 @@ impl Executor for Clarifying {
         tools: Arc<dyn ToolBridge>,
         cancel: CancellationToken,
     ) -> ExecutionOutcome {
-        let clarify_twice = inv.inputs["question"]
-            .as_str()
-            .is_some_and(|q| q.contains("澄清两轮"))
-            && inv.signal_facts.len() < 2;
+        const ONTOLOGY: &str = "什么是本体论";
+        let question = inv.inputs["question"].as_str().unwrap_or_default();
+        let replies = &inv.signal_facts;
+        let sample = question == ONTOLOGY;
+        let clarify_twice = question.contains("澄清两轮") || sample;
         if matches!(
             tools.goal_context().unwrap().role,
             GoalRunRole::Planner { .. }
-        ) && (inv.signal_facts.is_empty() || clarify_twice)
-        {
-            let value = if inv.entry.executor == "article.early-planner" {
-                if inv.signal_facts.is_empty() {
-                    json!({"kind":"clarify","question":"Which domain?","choices":["Philosophy","Knowledge engineering"],"impact":"The choice determines the subject."})
+        ) {
+            let value = if sample && replies.len() >= 2 {
+                let correction = replies.last().unwrap();
+                assert!(
+                    correction.payload["clarification"]
+                        .as_str()
+                        .unwrap()
+                        .contains("普通数据模型")
+                );
+                json!({"kind":"alignment","value":{
+                    "purpose":"technical_research",
+                    "basis":{"audience":null,"purpose":"理解 Palantir Ontology 与普通数据模型有什么不同",
+                        "deliverables":["一份比较说明和一个业务例子"],
+                        "scope":["Palantir Ontology 和普通数据模型的区别"],
+                        "non_goals":["哲学本体论的历史"],"constraints":[],
+                        "requirements":[{"id":"R1","result":"说明 Palantir Ontology 与普通数据模型的区别",
+                            "completion":"用同一个业务对象对照数据结构、对象关系和可以执行的操作",
+                            "origins":[{"kind":"original"},{"kind":"signal","signal_id":correction.id}]}],
+                        "assumptions":[],"unknowns":[]},
+                    "coverage":{"selection_reason":"以同一业务对象核对差异",
+                        "requirements":[{"requirement_id":"R1","work_nodes":["scope","synthesize","revise"],
+                            "output":"article","check":"semantic"}]}
+                }})
+            } else if replies.is_empty() || clarify_twice && replies.len() < 2 {
+                if inv.entry.executor != "article.early-planner" {
+                    json!({"protocol_version":1,"kind":"needs_input","input_schema_ref":"article-clarification","reason":"Which object is intended?"})
+                } else if replies.is_empty() {
+                    json!({"kind":"clarify","understanding":"你想弄清楚本体论的含义，目前还不知道你在哪个语境遇到它。",
+                        "question":"你是在哪里遇到「本体论」这个词的？",
+                        "choices":["哲学读物","技术或产品资料"],"impact":"这个词在不同语境指向不同的问题。"})
                 } else {
-                    json!({"kind":"clarify","question":"Who will use the report?","choices":["Beginners","Researchers"],"impact":"The audience determines depth."})
+                    let context = replies[0].payload["clarification"].as_str().unwrap();
+                    json!({"kind":"clarify","understanding":format!("你想理解「本体论」在这个语境的含义：{context}"),
+                        "question":"你想理解这个术语为何这么叫，还是想知道它和普通数据模型的区别？",
+                        "choices":["为何这么叫","与数据模型的区别"],"impact":"这个选择会决定例子和对比对象。"})
                 }
             } else {
-                json!({"protocol_version":1,"kind":"needs_input","input_schema_ref":"article-clarification","reason":"Which object is intended?"})
+                return Agent {
+                    final_verdict: "pass",
+                }
+                .execute(inv, tools, cancel)
+                .await;
             };
             tools
                 .call("artifact.write", json!({"slot":"proposal","value":value}))
@@ -1755,7 +1788,7 @@ async fn confirmed_preparation_gates_all_research_and_reuses_the_exact_plan() {
 #[tokio::test]
 async fn preparation_accepts_two_clarifications_before_it_can_be_approved() {
     let fixture = HttpFixture::new(Arc::new(Clarifying)).await;
-    let question = "澄清两轮的研究问题";
+    let question = "什么是本体论";
     let (code, created) = fixture
         .request(
             "POST",
@@ -1767,13 +1800,37 @@ async fn preparation_accepts_two_clarifications_before_it_can_be_approved() {
         .await;
     assert_eq!(code, 200, "{created}");
     let id = created["id"].as_str().unwrap();
-    for (i, answer) in ["Philosophy", "Beginners"].into_iter().enumerate() {
+    let mut last_wait = None;
+    for (i, answer) in [
+        "我在 Palantir 报告里遇到这个词",
+        "请按这条说明纠正对我的问题的理解：\n我想知道 Palantir Ontology 与普通数据模型有什么不同",
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let view = fixture.wait(id, "waiting").await;
         assert_eq!(view["snapshot"]["current_state"], "await_clarification");
         assert!(view["task_list"].is_null());
         assert!(view["goal"]["nodes"].as_object().unwrap().is_empty());
-        let wait = &view["goal"]["waiting"][0];
-        assert!(wait["node_id"].is_null());
+        let wait = view["goal"]["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|wait| wait["node_id"].is_null() && wait["consumed"] == false)
+            .unwrap();
+        let wait_id = wait["wait_id"].as_str().unwrap();
+        let prompt = &view["clarification_prompts"][wait_id];
+        assert!(prompt["understanding"].is_string());
+        assert!(prompt["question"].is_string());
+        if let Some(previous) = last_wait.replace(wait_id.to_owned()) {
+            assert_ne!(previous, wait_id);
+            assert!(
+                prompt["understanding"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Palantir")
+            );
+        }
         let answer = json!({"clarification":answer,"urls":[],"wait_id":wait["wait_id"],"nonce":wait["nonce"],"request_key":format!("reply-{i}"),"expected_revision":view["snapshot"]["revision"]});
         let (code, receipt) = fixture
             .request("POST", &format!("/api/research/{id}/sources"), Some(answer))
@@ -1784,7 +1841,15 @@ async fn preparation_accepts_two_clarifications_before_it_can_be_approved() {
     assert_eq!(review["snapshot"]["current_state"], "await_approval");
     assert_eq!(review["goal"]["spec"]["goal"], question);
     assert_eq!(review["goal"]["nodes"]["scope"]["status"], "pending");
-    assert!(review["task_list"]["plan_digest"].is_string());
+    let plan: LockedPlan = serde_json::from_value(review["task_list"].clone()).unwrap();
+    let alignment = article::alignment::Alignment::from_proposal(&plan.proposal).unwrap();
+    assert!(alignment.basis.scope[0].contains("普通数据模型"));
+    assert!(
+        review["clarification_prompts"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
     fixture.runtime.shutdown().await.unwrap();
 }
 
@@ -2382,7 +2447,7 @@ impl Executor for BrowserAgent {
                 message: "Controlled unknown stop; no native process exists".into(),
             };
         }
-        if question.contains("澄清") {
+        if question.contains("澄清") || question == "什么是本体论" {
             return Clarifying.execute(inv, tools, cancel).await;
         }
         if inv.entry.executor == "article.early-planner"

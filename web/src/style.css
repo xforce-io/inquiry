@@ -121,3 +121,11 @@
 .checklist-graph{margin:0}.checklist-graph img{display:block;max-width:none;width:auto}.checklist-graph .diagram-viewport{overflow:auto;border:1px solid #e3e8da;border-radius:10px;padding:12px}
 .preparation-steps{padding:0}.checklist-step{border-top:1px solid #e8eddf;padding:10px 0}.checklist-step summary{cursor:pointer;font-weight:550}.checklist-step code{overflow-wrap:anywhere}
 .checklist-criteria h4{margin-bottom:5px}.checklist-criteria h4,.checklist-criteria dd{overflow-wrap:anywhere}
+
+.intent-understanding{margin:12px 0 18px;padding:12px 16px;background:#f0f2e8;border-radius:10px;overflow-wrap:anywhere}
+.intent-understanding h3{margin:0 0 6px;font-size:14px;color:#375642}.intent-understanding p{margin:0;line-height:1.65}
+.preparation-question .intent-question{margin:12px 0 6px;font-size:17px;font-weight:600}
+.intent-choices{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.intent-choices:empty,.intent-choices[hidden]{display:none}
+.intent-choices .quiet{max-width:100%;text-align:left;white-space:normal}
+.intent-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:10px;margin-top:12px}
+.preparation-history summary{cursor:pointer;font-weight:600}

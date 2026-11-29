@@ -362,6 +362,17 @@ async fn research(State(host): State<Host>, Path(id): Path<String>) -> ApiResult
         };
         let mut view = json!({"engine":"goal","snapshot":snapshot,"goal":goal,"outputs":outputs,"evaluations":evaluations});
         if prepared {
+            let clarifications = goal
+                .waiting
+                .iter()
+                .filter(|wait| wait.node_id.is_none())
+                .filter_map(|wait| {
+                    crate::orchestration::ClarificationPrompt::from_wait_reason(&wait.reason)
+                        .map(|prompt| (&wait.wait_id, prompt))
+                })
+                .collect::<std::collections::BTreeMap<_, _>>();
+            view["clarification_prompts"] =
+                serde_json::to_value(clarifications).map_err(Error::from)?;
             view["task_list"] = serde_json::to_value(plan).map_err(Error::from)?;
         }
         return Ok(Json(view));

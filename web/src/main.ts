@@ -25,6 +25,7 @@ type Alignment={
  coverage:{selection_reason:string;requirements:{requirement_id:string;work_nodes:string[];output:string;check:string}[]};
 };
 type Evaluation={phase:string;verdict:string;subject:{targets?:Record<string,{artifact_id:string;sha256:string}>};evaluation:{verdict:string;results:{id:string;verdict:string;message:string}[]}};
+type ClarificationPrompt={understanding:string;question:string;choices:string[];impact:string};
 type GoalWait={wait_id:string;nonce:string;reason:string;consumed:boolean;node_id?:string|null};
 type Checklist={plan_digest:string;proposal:{
  nodes:Record<string,{depends_on:string[];inputs:Record<string,{kind:string;node_id?:string;port?:string}>}>;
@@ -32,7 +33,7 @@ type Checklist={plan_digest:string;proposal:{
  checks:Record<string,{phase:string;targets:string[];checker_ref:string}>;
 }};
 type Goal={status:string;outcome:string|null;spec:{parent_goal_id?:string;profile_ref?:string};nodes:Record<string,{status:string}>;evaluations?:{check_id:string;status:string;error?:{message:string}|null}[];waiting:GoalWait[];stop?:{stop_unknown_runs?:readonly string[]}};
-type View={snapshot:Snapshot;outputs:Output[];engine?:string;read_only?:boolean;goal?:Goal;evaluations?:Evaluation[];task_list?:Checklist|null};
+type View={snapshot:Snapshot;outputs:Output[];engine?:string;read_only?:boolean;goal?:Goal;evaluations?:Evaluation[];task_list?:Checklist|null;clarification_prompts?:Record<string,ClarificationPrompt>};
 type Saved={artifact:Ref;value:{fact:Fact;paragraphs:string[]}|null;text:string|null};
 const app=document.querySelector<HTMLDivElement>('#app')!;
 const drawer=document.querySelector<HTMLDivElement>('#drawer-root')!;
@@ -235,7 +236,8 @@ function renderAlignment(value:Alignment):HTMLElement{
 }
 const preparationUrl=(id:string)=>'/?prepare='+encodeURIComponent(id);
 const executionUrl=(id:string)=>'/research/'+encodeURIComponent(id);
-type PreparationTurn={waitId:string;question:string;answer:string};
+type PreparationTurn={waitId:string;question:string;answer:string;understanding?:string;correction?:boolean};
+const preparationDrafts=new Map<string,{text:string;key:string;correction:boolean}>();
 const preparationTurns=new Map<string,PreparationTurn[]>();
 function turnsFor(id:string):PreparationTurn[]{
  const known=preparationTurns.get(id);if(known)return known;
@@ -315,25 +317,67 @@ function renderChecklist(plan:Checklist,value:Alignment):HTMLElement{
  card.append(element('h3','','验证器详情'),verifiers);
  return card;
 }
+function understandingCard(understanding:string){
+ const card=element('div','intent-understanding');
+ card.append(element('h3','','我理解你想问的是'),element('p','',understanding));
+ return card;
+}
 function prepareQuestion(main:HTMLElement,id:string,view:View,wait:GoalWait){
  const form=element('form','waiting-card preparation-question');
- form.append(element('h2','','等待你补充'),element('p','clarification-reason',wait.reason));
+ const prompt=view.clarification_prompts?.[wait.wait_id];
+ form.append(element('h2','','继续澄清'));
+ if(prompt){
+  form.append(understandingCard(prompt.understanding));
+  form.append(element('p','clarification-reason intent-question',prompt.question));
+  form.append(element('p','muted',prompt.impact));
+ }else{
+  form.append(element('p','clarification-reason',wait.reason));
+ }
  const label=element('label','','你的回答');label.htmlFor='prepare-answer';
- const input=element('textarea');input.id='prepare-answer';input.rows=3;input.maxLength=4000;input.placeholder='选择一个方向，或用自己的话说明';
- const pending=clarificationDrafts.get(id)||{text:'',urls:'',key:crypto.randomUUID()};clarificationDrafts.set(id,pending);input.value=pending.text;
- input.addEventListener('input',()=>{pending.text=input.value;pending.key=crypto.randomUUID();});
- const errors=element('div');const send=element('button','primary','提交补充');send.type='submit';
- form.append(label,input,errors,send);main.append(form);
+ const input=element('textarea');input.id='prepare-answer';input.rows=3;
+ const correctionPrefix='请按这条说明纠正对我的问题的理解：\n';
+ input.maxLength=4000-correctionPrefix.length;
+ const pending=preparationDrafts.get(wait.wait_id)||{text:'',key:crypto.randomUUID(),correction:false};
+ preparationDrafts.set(wait.wait_id,pending);input.value=pending.text;
+ function updateDraft(text:string,correction:boolean){
+  if(pending.text!==text||pending.correction!==correction)pending.key=crypto.randomUUID();
+  pending.text=text;pending.correction=correction;
+ }
+ input.addEventListener('input',()=>updateDraft(input.value,pending.correction));
+ const errors=element('div');
+ const send=element('button','primary');send.type='submit';
+ const correction=button('', 'quiet',()=>{
+  updateDraft(input.value,!pending.correction);renderMode();input.focus();
+ });
+ const choices=element('div','intent-choices');
+ for(const choice of prompt?.choices||[]){
+  choices.append(button(choice,'quiet',()=>{
+   input.value=choice;updateDraft(choice,false);renderMode();input.focus();
+  }));
+ }
+ function renderMode(){
+  const editing=pending.correction;
+  label.textContent=editing?'你真正想问的是':'你的回答';
+  input.placeholder=editing?'说明哪里理解偏了，以及你想弄清楚什么':'选择一个方向，或用自己的话说明';
+  correction.textContent=editing?'返回回答':'纠正理解';
+  send.textContent=editing?'发送纠正':'发送回答';
+  choices.hidden=editing;
+ }
+ renderMode();
+ const actions=element('div','intent-actions');if(prompt)actions.append(correction);actions.append(send);
+ form.append(choices,label,input,errors,actions);main.append(form);
  form.addEventListener('submit',async event=>{
   event.preventDefault();errors.replaceChildren();
-  if(!pending.text.trim()){notice(errors,'请填写澄清内容。');return;}
-  send.disabled=true;input.disabled=true;
+  if(!pending.text.trim()){notice(errors,'请先填写回答。');return;}
+  const controls=form.querySelectorAll<HTMLButtonElement|HTMLTextAreaElement>('button,textarea');
+  for(const control of controls)control.disabled=true;
   try{
-   await api(`/api/research/${encodeURIComponent(id)}/sources`,{clarification:pending.text,urls:[],wait_id:wait.wait_id,nonce:wait.nonce,request_key:pending.key,expected_revision:view.snapshot.revision});
-   rememberTurn(id,{waitId:wait.wait_id,question:wait.reason,answer:pending.text});
-   clarificationDrafts.delete(id);await loadPreparation(id,true);
-  }catch(err){notice(errors,errorText(err)+' 回答已保留。');}
-  finally{send.disabled=false;input.disabled=false;}
+   const clarification=pending.correction?correctionPrefix+pending.text:pending.text;
+   await api(`/api/research/${encodeURIComponent(id)}/sources`,{clarification,urls:[],wait_id:wait.wait_id,nonce:wait.nonce,request_key:pending.key,expected_revision:view.snapshot.revision});
+   rememberTurn(id,{waitId:wait.wait_id,question:prompt?.question||wait.reason,answer:pending.text,understanding:prompt?.understanding,correction:pending.correction});
+   preparationDrafts.delete(wait.wait_id);await loadPreparation(id,true);
+  }catch(err){notice(errors,errorText(err)+' 输入已保留。');}
+  finally{for(const control of controls)control.disabled=false;}
  });
 }
 function renderPreparation(data:View,id:string){
@@ -342,8 +386,15 @@ function renderPreparation(data:View,id:string){
  const original=element('details','question-full');original.append(element('summary','','原始问题及研究范围'),element('p','',data.snapshot.inputs.question),element('p','muted',data.snapshot.inputs.scope));heading.append(original);main.append(heading);
  const turns=turnsFor(id);
  if(turns.length){
-  const history=element('section','sources-card preparation-history');history.append(element('h2','','澄清记录'));
-  for(const turn of turns){const row=element('article','quality-item');row.append(element('p','clarification-reason',turn.question),element('p','','你的回答 · '+turn.answer));history.append(row);}
+  const history=element('details','sources-card preparation-history');history.open=!data.task_list;
+  history.append(element('summary','','澄清记录'));
+  for(const turn of turns){
+   const row=element('article','quality-item');
+   if(turn.understanding)row.append(element('p','muted',turn.understanding));
+   row.append(element('p','clarification-reason',turn.question));
+   row.append(element('p','',(turn.correction?'你的纠正 · ':'你的回答 · ')+turn.answer));
+   history.append(row);
+  }
   main.append(history);
  }
  const snapshot=data.snapshot;
@@ -379,7 +430,8 @@ function renderPreparation(data:View,id:string){
  }
  if(question&&snapshot.status==='waiting'){prepareQuestion(main,id,data,question);return;}
  const checking=snapshot.current_state==='planning';
- indicator.append(element('h2','',checking?'正在核对任务清单':'正在判断是否需要补充'),element('p','muted','研究将在你确认清单后开始。'));
+ const updating=turns.length>0;
+ indicator.append(element('h2','',checking?'正在核对任务清单':updating?'正在根据你的补充更新理解':'正在理解你的问题'),element('p','muted','研究将在你确认清单后开始。'));
  main.append(indicator);
 }
 async function loadPreparation(id:string,force=false){

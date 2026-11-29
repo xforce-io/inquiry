@@ -1,7 +1,7 @@
 //! Keep immutable plan structure in the host and give the model only intent work.
 use super::*;
 use async_trait::async_trait;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 pub(super) const EXECUTOR: &str = "article.early-planner";
@@ -22,7 +22,44 @@ pub(super) const INSTRUCTION: &str = concat!(
     "Apply supplied planning feedback; do not change the goal to pass. Submit once to proposal with artifact.write."
 );
 
+const PREPARATION_INSTRUCTION: &str = concat!(
+    "Have a conversation about what the user is trying to understand. Read the original question, flow_input, ",
+    "and every accepted signal_facts reply in order. Apply the latest explicit correction over earlier interpretations. ",
+    "When a consequential ambiguity remains, use kind=clarify and also include understanding: a short Chinese ",
+    "paraphrase of the user's question and context. Distinguish what the user said from what remains open. ",
+    "Ask one question that builds on the latest reply. If the user names where a term was encountered, acknowledge ",
+    "that context and ask what about that use they want to understand, only if it remains unclear. ",
+    "Do not repeat answered questions or ask the user to guess which field they must fill. ",
+    "Offer at most three plain choices without enumerating them in the question. ",
+    "If the user already supplied a concrete direction, generate the alignment. Their latest phrasing should be ",
+    "visible in the scope and intended outcome, with checkable deliverables and completion tests. ",
+    "Do not ask for confirmation in a clarification turn; the page will ask the user to confirm the completed checklist."
+);
+
 pub(super) struct EarlyPlanner(pub Arc<dyn Executor>);
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ClarificationPrompt {
+    understanding: String,
+    question: String,
+    choices: Vec<String>,
+    impact: String,
+}
+
+impl ClarificationPrompt {
+    fn to_wait_reason(&self) -> Result<String> {
+        let reason = serde_json::to_string(self)?;
+        if self.understanding.is_empty() || reason.chars().count() > 600 {
+            return Err(invalid_reply());
+        }
+        Ok(reason)
+    }
+
+    pub(crate) fn from_wait_reason(reason: &str) -> Option<Self> {
+        serde_json::from_str(reason).ok()
+    }
+}
 
 #[derive(Deserialize)]
 struct FrozenInput {
@@ -35,10 +72,15 @@ struct FrozenInput {
 }
 
 impl FrozenInput {
+    fn preparing(&self) -> bool {
+        self.template.nodes.contains_key(APPROVAL_NODE)
+    }
+
     fn proposal(&self, raw: Value) -> Result<PlannerResult> {
         let reply: Reply = serde_json::from_value(raw)?;
         match reply {
             Reply::Clarify {
+                understanding,
                 question,
                 choices,
                 impact,
@@ -52,15 +94,28 @@ impl FrozenInput {
                 {
                     return Err(invalid_reply());
                 }
-                let mut lines = vec![question.to_owned()];
-                lines.extend(
-                    choices
-                        .iter()
-                        .enumerate()
-                        .map(|(i, choice)| format!("{}. {}", i + 1, choice.trim())),
-                );
-                lines.push(impact.to_owned());
-                let reason = lines.join("\n");
+                let reason = if self.preparing() {
+                    ClarificationPrompt {
+                        understanding: understanding.trim().to_owned(),
+                        question: question.to_owned(),
+                        choices: choices
+                            .iter()
+                            .map(|choice| choice.trim().to_owned())
+                            .collect(),
+                        impact: impact.to_owned(),
+                    }
+                    .to_wait_reason()?
+                } else {
+                    let mut lines = vec![question.to_owned()];
+                    lines.extend(
+                        choices
+                            .iter()
+                            .enumerate()
+                            .map(|(i, choice)| format!("{}. {}", i + 1, choice.trim())),
+                    );
+                    lines.push(impact.to_owned());
+                    lines.join("\n")
+                };
                 if reason.chars().count() > 600 {
                     return Err(invalid_reply());
                 }
@@ -123,6 +178,8 @@ impl FrozenInput {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Reply {
     Clarify {
+        #[serde(default)]
+        understanding: String,
         question: String,
         choices: Vec<String>,
         impact: String,
@@ -136,7 +193,7 @@ fn invalid_reply() -> Error {
     Error::new(
         "plan_invalid",
         "/proposal",
-        "澄清答复必须包含一条问题、至多三个选项和简短影响",
+        "澄清答复超过长度上限，或缺少当前理解、一个问题和简短影响",
     )
 }
 
@@ -275,6 +332,16 @@ impl Executor for EarlyPlanner {
                 };
             }
         };
+        let mut clarify_shape =
+            json!({"kind":"clarify","question":"string","choices":"string[]","impact":"string"});
+        if frozen.preparing() {
+            invocation.entry.instruction.push(' ');
+            invocation
+                .entry
+                .instruction
+                .push_str(PREPARATION_INSTRUCTION);
+            clarify_shape["understanding"] = json!("string");
+        }
         let work_nodes = frozen
             .template
             .nodes
@@ -286,7 +353,7 @@ impl Executor for EarlyPlanner {
             "work_nodes": work_nodes,
             "planning_feedback": frozen.planning_feedback,
             "proposal_shapes": [
-                {"kind":"clarify","question":"string","choices":"string[]","impact":"string"},
+                clarify_shape,
                 {"kind":"alignment","value":{
                     "purpose":"technical_research | decision_consulting",
                     "basis":{"audience":"string|null","purpose":"string|null","deliverables":"string[]","scope":"string[]","non_goals":"string[]","constraints":"string[]","requirements":[{"id":"string","result":"string","completion":"string","origins":[{"kind":"original | input | signal | inference","field":"input only","signal_id":"signal only","basis":"inference only"}]}],"assumptions":"string[]","unknowns":[{"missing":"string","impact":"string"}]},

@@ -2,6 +2,7 @@
 use crate::article::{self, alignment};
 mod early_planner;
 mod goal_alignment;
+pub(crate) use early_planner::ClarificationPrompt;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 use taskloop::*;
