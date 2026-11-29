@@ -25,8 +25,8 @@ pub(super) const INSTRUCTION: &str = concat!(
 );
 
 pub(super) const PREPARATION_INSTRUCTION: &str = concat!(
-    "Call the artifact.write tool shown in tool_mapping, with slot=proposal and a value matching one proposal shape. ",
-    "A text reply is discarded. Produce one tool submission, without explaining the task before calling. ",
+    "Call the artifact.write tool shown in tool_mapping once, passing one proposal shape directly as its arguments. ",
+    "Do not wrap it in a slot or envelope. A text reply is discarded. Do not explain the task before calling. ",
     "Distinguish what the user has understood so far from what they want you to explain. ",
     "Read the original question, the explicitly supplied scope and the accepted signal_facts in order. ",
     "Apply the latest explicit correction over earlier interpretations. Public sources, Chinese and preserving unknowns ",
@@ -225,16 +225,22 @@ struct PlannerBridge {
 
 impl PlannerBridge {
     fn submission(&self, id: &str, mut args: Value) -> Result<Value> {
-        if id != "artifact.write" || args.get("slot").and_then(Value::as_str) != Some("proposal") {
+        if id != "artifact.write" {
             return Err(Error::new(
                 "capability_denied",
                 "/tool",
                 "只允许提交当前规划产物",
             ));
         }
-        let value = args.get_mut("value").ok_or_else(invalid_reply)?;
-        *value = serde_json::to_value(self.frozen.proposal(value.take())?)?;
-        Ok(args)
+        let proposal = if self.frozen.preparing() && args.get("kind").is_some() {
+            args
+        } else {
+            if args.get("slot").and_then(Value::as_str) != Some("proposal") {
+                return Err(invalid_reply());
+            }
+            args.get_mut("value").ok_or_else(invalid_reply)?.take()
+        };
+        Ok(json!({"slot":"proposal","value":self.frozen.proposal(proposal)?}))
     }
     async fn submit(
         &self,
@@ -271,22 +277,16 @@ impl ToolBridge for PlannerBridge {
         let mut specs = self.real.specs();
         if self.frozen.preparing() {
             for spec in specs.iter_mut().filter(|spec| spec.id == "artifact.write") {
-                spec.description = "Submit one preparation result. Set slot to proposal. Set value.kind to clarify or alignment. For clarify provide understanding, question and impact, with optional choices. For alignment put the goal basis and coverage in value.value.".into();
+                spec.description = "Submit the next clarification question or the goal alignment. For clarify pass kind, understanding, question, impact and optional choices. For alignment pass kind and value.".into();
                 spec.input_schema = json!({
-                    "type":"object","required":["slot","value"],"additionalProperties":false,
+                    "type":"object","required":["kind"],"additionalProperties":false,
                     "properties":{
-                        "slot":{"type":"string"},
-                        "value":{
-                            "type":"object","required":["kind"],"additionalProperties":false,
-                            "properties":{
-                                "kind":{"type":"string"},
-                                "understanding":{"type":"string"},
-                                "question":{"type":"string"},
-                                "impact":{"type":"string"},
-                                "choices":{"type":"array","items":{"type":"string"}},
-                                "value":{"type":"object","additionalProperties":true}
-                            }
-                        }
+                        "kind":{"type":"string"},
+                        "understanding":{"type":"string"},
+                        "question":{"type":"string"},
+                        "impact":{"type":"string"},
+                        "choices":{"type":"array","items":{"type":"string"}},
+                        "value":{"type":"object","additionalProperties":true}
                     }
                 });
             }

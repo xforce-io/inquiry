@@ -1554,10 +1554,12 @@ impl Executor for Clarifying {
                 .execute(inv, tools, cancel)
                 .await;
             };
-            tools
-                .call("artifact.write", json!({"slot":"proposal","value":value}))
-                .await
-                .unwrap();
+            let args = if inv.entry.executor == "article.preparation-planner" {
+                value
+            } else {
+                json!({"slot":"proposal","value":value})
+            };
+            tools.call("artifact.write", args).await.unwrap();
             ExecutionOutcome::Completed {
                 usage: json!({"controlled_fixture":true}),
             }
