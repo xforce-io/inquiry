@@ -55,29 +55,70 @@ pub(crate) struct RapidPreparation {
 
 impl RapidPreparation {
     async fn needs_first_question(&self, inputs: &Value, cancel: &CancellationToken) -> bool {
-        let mut messages = vec![json!({"role":"system","content":concat!(
-            "只回复可执行或待澄清。可执行：对象和所求明确，已有条件足够开始。例子、写法和可选角度由研究员决定。 ",
-            "待澄清：名字可指多个对象，所求未定，或做决策缺背景。若已写清给谁解释什么、要比较哪些对象或解决哪个具体问题，不追问。 ",
-            "不要解释。"
-        )})];
-        for (question, answer) in [
-            ("理解 Agent", "待澄清"),
-            ("为研发新人讲 OAuth，举两个授权例子", "可执行"),
-            ("介绍一下 Mercury", "待澄清"),
-            ("我们该不该迁移服务器", "待澄清"),
-            ("比较 Git 和 SVN 的分支方式，给开发团队选型", "可执行"),
-            ("什么是光合作用", "可执行"),
-        ] {
-            messages
-                .push(json!({"role":"user","content":json!({"研究请求":question}).to_string()}));
-            messages.push(json!({"role":"assistant","content":answer}));
-        }
+        let question = inputs["question"].as_str().unwrap_or_default();
         let scope = inputs["scope"]
             .as_str()
             .filter(|scope| *scope != crate::domain::DEFAULT_RESEARCH_SCOPE);
-        messages.push(json!({"role":"user","content":json!({
-            "研究请求":inputs["question"],"范围":scope
-        }).to_string()}));
+        let probe_polysemy = scope.is_none() && bare_definition_request(question);
+        let mut instruction = concat!(
+            "你做分类，只回复可执行或待澄清。可执行：对象和所求明确，现有条件足够写一份针对性的方案，由研究员自己选具体例子和组织内容。待澄清：名字可指不同对象，或用户只陈述了对事物的初步理解但未说想搞懂哪一个具体问题，或评估决策缺必要背景。\n",
+            "用户明确说了两项对比对象、举几个例子、为谁解释什么主题、解决哪个技术问题中的任意一项，并且不存在两个不同的研究对象时，一律可执行。用户最后一次补充优先。区分需求与答题细节：是否举历史上的例子不影响对象和交付物，确定不了说的是哪个项目会影响。\n"
+        ).to_owned();
+        let mut examples: Vec<(&str, &[&str], &str)> = Vec::new();
+        if probe_polysemy {
+            instruction.push_str("若用户只问某个抽象术语的定义，先考虑其他学科里的专业义项。即使哲学、技术或其他学科中的某个用法更常见，只要另一用法会明显改变报告，选待澄清。术语虽然短但对象单一时可以直接执行。");
+            examples.extend([
+                ("什么是实体", &[][..], "待澄清"),
+                ("什么是归因", &[][..], "待澄清"),
+            ]);
+        }
+        instruction.push_str("不要解释。");
+        examples.extend([
+            ("理解 Agent", &[][..], "待澄清"),
+            (
+                "讲讲土地财政，给普通读者两个中国县域的例子",
+                &[][..],
+                "可执行",
+            ),
+            ("介绍一下 Mercury", &[][..], "待澄清"),
+            ("怎么知道该不该迁移服务器", &[][..], "待澄清"),
+            (
+                "怎么看微服务",
+                &["在架构讨论中看到，我猜是把程序拆小。"][..],
+                "待澄清",
+            ),
+            (
+                "了解名为 Graph 的东西",
+                &["我想对比图数据库与关系数据库处理好友关系的区别；用同一数据为例。"][..],
+                "可执行",
+            ),
+            (
+                "向产品团队解释什么是 OAuth，并举两个授权场景",
+                &[][..],
+                "可执行",
+            ),
+            ("什么是光合作用", &[][..], "可执行"),
+            ("帮我提高效率", &[][..], "待澄清"),
+        ]);
+        let prompt = |question: &str, replies: &[&str]| {
+            format!(
+                r#"{{"研究请求": {}, "用户历次补充": {}}}"#,
+                json!(question),
+                json!(replies)
+            )
+        };
+        let mut messages = vec![json!({"role":"system","content":instruction})];
+        for (example, replies, answer) in examples {
+            messages.push(json!({"role":"user","content":prompt(example,replies)}));
+            messages.push(json!({"role":"assistant","content":answer}));
+        }
+        let input = match scope {
+            Some(scope) => {
+                json!({"研究请求":question,"用户历次补充":[],"明确范围":scope}).to_string()
+            }
+            None => prompt(question, &[]),
+        };
+        messages.push(json!({"role":"user","content":input}));
         let body = json!({"model":self.model,"messages":messages,"temperature":0,"max_tokens":8,"stream":false}).to_string();
         let request = async {
             let mut child = Command::new("curl")
@@ -118,6 +159,25 @@ impl RapidPreparation {
             result = request => result.unwrap_or(false)
         }
     }
+}
+
+fn bare_definition_request(question: &str) -> bool {
+    let plain = question.trim().trim_end_matches(['?', '？']).trim_end();
+    [
+        "什么是",
+        "何谓",
+        "What is ",
+        "what is ",
+        "Define ",
+        "define ",
+    ]
+    .into_iter()
+    .find_map(|prefix| plain.strip_prefix(prefix))
+    .is_some_and(|term| {
+        !term.trim().is_empty()
+            && term.chars().count() <= 28
+            && !term.contains(['\n', '，', ',', '。', '；', ';', '：', ':'])
+    })
 }
 
 #[derive(Debug, Deserialize, Serialize)]
