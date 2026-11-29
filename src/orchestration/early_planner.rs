@@ -24,8 +24,10 @@ pub(super) const INSTRUCTION: &str = concat!(
     "Apply supplied planning feedback; do not change the goal to pass. Submit once to proposal with artifact.write."
 );
 
-const PREPARATION_INSTRUCTION: &str = concat!(
-    "For this preparation page, distinguish what the user has understood so far from what they want you to explain. ",
+pub(super) const PREPARATION_INSTRUCTION: &str = concat!(
+    "Call the artifact.write tool shown in tool_mapping, with slot=proposal and a value matching one proposal shape. ",
+    "A text reply is discarded. Produce one tool submission, without explaining the task before calling. ",
+    "Distinguish what the user has understood so far from what they want you to explain. ",
     "Read the original question, the explicitly supplied scope and the accepted signal_facts in order. ",
     "Apply the latest explicit correction over earlier interpretations. Public sources, Chinese and preserving unknowns ",
     "are Inquiry defaults; do not paraphrase them as things the user said or wants to learn. ",
@@ -38,9 +40,12 @@ const PREPARATION_INSTRUCTION: &str = concat!(
     "to them in that system, such as why that concept is needed or how it differs from the simpler approach. ",
     "If the original input or an accepted reply already gives a concrete outcome, comparison or question, submit ",
     "kind=alignment without optional follow-ups. Let the research choose examples when the user did not require specific ones. ",
-    "Reflect their latest phrasing in the intended outcome, scope, deliverables and completion tests. ",
-    "In clarification, offer up to three optional choices and allow a free answer. Do not ask for plan confirmation; ",
-    "the page will ask after the checklist is ready."
+    "Reflect their exact latest requirements in the outcome, scope, deliverables and completion tests. ",
+    "For alignment include all fields in the shape. Use technical_research for explanations, decision_consulting for a choice. ",
+    "Map each required result once to actual work_nodes, output article and check semantic. Assign original or exact signal ",
+    "origins. Do not introduce new requirements, and apply planning feedback if present. ",
+    "For clarify write one brief question, short understanding, short impact and at most three optional choices. ",
+    "Do not ask for checklist confirmation; the page will do that."
 );
 
 pub(super) struct EarlyPlanner(pub Arc<dyn Executor>, pub &'static str);
@@ -263,7 +268,30 @@ impl PlannerBridge {
 #[async_trait]
 impl ToolBridge for PlannerBridge {
     fn specs(&self) -> Vec<ToolSpec> {
-        self.real.specs()
+        let mut specs = self.real.specs();
+        if self.frozen.preparing() {
+            for spec in specs.iter_mut().filter(|spec| spec.id == "artifact.write") {
+                spec.description = "Submit one preparation result. Set slot to proposal. Set value.kind to clarify or alignment. For clarify provide understanding, question and impact, with optional choices. For alignment put the goal basis and coverage in value.value.".into();
+                spec.input_schema = json!({
+                    "type":"object","required":["slot","value"],"additionalProperties":false,
+                    "properties":{
+                        "slot":{"type":"string"},
+                        "value":{
+                            "type":"object","required":["kind"],"additionalProperties":false,
+                            "properties":{
+                                "kind":{"type":"string"},
+                                "understanding":{"type":"string"},
+                                "question":{"type":"string"},
+                                "impact":{"type":"string"},
+                                "choices":{"type":"array","items":{"type":"string"}},
+                                "value":{"type":"object","additionalProperties":true}
+                            }
+                        }
+                    }
+                });
+            }
+        }
+        specs
     }
     fn goal_context(&self) -> Option<GoalRunContext> {
         self.real.goal_context()
@@ -343,11 +371,6 @@ impl Executor for EarlyPlanner {
         let mut clarify_shape =
             json!({"kind":"clarify","question":"string","choices":"string[]","impact":"string"});
         if frozen.preparing() {
-            invocation.entry.instruction.push(' ');
-            invocation
-                .entry
-                .instruction
-                .push_str(PREPARATION_INSTRUCTION);
             clarify_shape["understanding"] = json!("string");
         }
         let work_nodes = frozen

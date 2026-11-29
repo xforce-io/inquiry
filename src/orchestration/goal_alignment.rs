@@ -362,7 +362,7 @@ fn register_preparation(
         early_planner::PREPARATION_ENTRY,
         entry(
             early_planner::PREPARATION_EXECUTOR,
-            early_planner::INSTRUCTION,
+            early_planner::PREPARATION_INSTRUCTION,
             "article-planner-input",
             &["artifact.write"],
             &[("proposal", "_tl.planner-result@1")],
