@@ -25,7 +25,7 @@ type Alignment={
  coverage:{selection_reason:string;requirements:{requirement_id:string;work_nodes:string[]}[]};
 };
 type Evaluation={phase:string;verdict:string;subject:{targets?:Record<string,{artifact_id:string;sha256:string}>};evaluation:{verdict:string;results:{id:string;verdict:string;message:string}[]}};
-type Goal={status:string;outcome:string|null;spec:{parent_goal_id?:string;profile_ref?:string};nodes:Record<string,{status:string}>;evaluations?:{check_id:string;status:string;error?:{message:string}|null}[];waiting:{wait_id:string;nonce:string;reason:string;consumed:boolean}[]};
+type Goal={status:string;outcome:string|null;spec:{parent_goal_id?:string;profile_ref?:string};nodes:Record<string,{status:string}>;evaluations?:{check_id:string;status:string;error?:{message:string}|null}[];waiting:{wait_id:string;nonce:string;reason:string;consumed:boolean}[];stop?:{stop_unknown_runs?:readonly string[]}};
 type View={snapshot:Snapshot;outputs:Output[];engine?:string;read_only?:boolean;goal?:Goal;evaluations?:Evaluation[]};
 type Saved={artifact:Ref;value:{fact:Fact;paragraphs:string[]}|null;text:string|null};
 const app=document.querySelector<HTMLDivElement>('#app')!;
@@ -231,7 +231,8 @@ function goalDetail(data:View,id:string){
  const original=element('details','question-full');original.append(element('summary','','完整问题与研究范围'),element('pre','',snapshot.inputs.question+'\n\n研究范围：'+snapshot.inputs.scope));heading.append(original);if(goal.spec.parent_goal_id)heading.append(link('查看前次研究','/research/'+encodeURIComponent(goal.spec.parent_goal_id),'back-link'));main.append(heading);
  const status=element('section','status-card '+snapshot.status),row=element('div','status-row');
  const checkFailed=snapshot.status==='failed'&&(snapshot.progress.phase==='goal_checking'||goal.nodes.review?.status==='failed');
- row.append(element('strong','',runStatusLabel(snapshot.status,checkFailed)));
+ const stopUnknown=(goal.stop?.stop_unknown_runs?.length??0)>0;
+ row.append(element('strong','',runStatusLabel(snapshot.status,checkFailed,stopUnknown)));
  if(!terminal.has(snapshot.status)&&snapshot.status!=='cancelling')row.append(button('停止研究','quiet danger',()=>void requestCancel(id)));
  row.append(button('刷新','quiet',()=>void load(id,true)));status.append(row);
  if(snapshot.status==='cancelling')status.append(element('p','muted','停止请求已受理，尚在等待实际停止确认。'));
