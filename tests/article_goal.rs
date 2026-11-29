@@ -1545,7 +1545,7 @@ impl Executor for Clarifying {
                     let context = replies[0].payload["clarification"].as_str().unwrap();
                     json!({"kind":"clarify","understanding":format!("你想理解「本体论」在这个语境的含义：{context}"),
                         "question":"你想理解这个术语为何这么叫，还是想知道它和普通数据模型的区别？",
-                        "choices":["为何这么叫","与数据模型的区别"],"impact":"这个选择会决定例子和对比对象。"})
+                        "choices":["为何这么叫","与数据模型的区别","适用边界","第四项建议"],"impact":"这个选择会决定例子和对比对象。"})
                 }
             } else {
                 return Agent {

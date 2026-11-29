@@ -26,31 +26,18 @@ pub(super) const INSTRUCTION: &str = concat!(
 );
 
 pub(super) const PREPARATION_INSTRUCTION: &str = concat!(
-    "Call the artifact.write tool in tool_mapping once. Pass one result directly as arguments, as in proposal_examples. ",
-    "Those examples are format references; use only the current user's topic. ",
-    "Do not wrap it in a slot or envelope. A text reply is discarded. Do not explain the task before calling. ",
-    "Distinguish what the user has understood so far from what they want you to explain. ",
-    "Read the original question, the explicitly supplied scope and the accepted signal_facts in order. ",
-    "Apply the latest explicit correction over earlier interpretations. Public sources, Chinese and preserving unknowns ",
-    "are Inquiry defaults; do not paraphrase them as things the user said or wants to learn. ",
-    "When you clarify, also submit understanding: a short Chinese paraphrase of the user's question and context. ",
-    "For a bare term or name with multiple common meanings, ask where it came up or which meaning they intend. ",
-    "Do not assume one field or ask the user to answer the original research question. ",
-    "If the first reply to an ambiguous term only says where it was encountered or offers a tentative interpretation, ",
-    "it locates the term but does not specify what the user wants to understand. You MUST return kind=clarify again. ",
-    "Acknowledge that context and ask one question about the gap the user wants to close in that context. Do not ask ",
-    "again which field the term belongs to, or assume they want a general introduction. For example, after someone ",
-    "says they saw a term in an architecture review and think it simply groups records, ask which distinction matters ",
-    "to them in that system, such as why that concept is needed or how it differs from the simpler approach. ",
-    "If the original input or an accepted reply already gives a concrete outcome, comparison or question, submit ",
-    "kind=alignment without optional follow-ups. Let the research choose examples when the user did not require specific ones. ",
-    "Reflect their exact latest requirements in the outcome, scope, deliverables and completion tests. ",
-    "For alignment include all fields in the shape. Use technical_research for explanations, decision_consulting for a choice. ",
-    "Map each required result once to actual work_nodes, output article and check semantic. Cite the original question ",
-    "with an origin of kind=original, or a reply with kind=signal and its exact signal_id. Use only the fields for that kind. ",
-    "Do not introduce new requirements. Apply planning feedback if present. ",
-    "For clarify write one brief question, short understanding, short impact and at most three optional choices. ",
-    "Do not ask for checklist confirmation; the page will do that."
+    "你负责澄清研究意图。先读 task_input.question、flow_input 和 signal_facts。最后一次明确纠正优先。 ",
+    "从 proposal_examples 取结构，用用户当前的话填值。直接调用 artifact.write 一次，不要套 slot。成功后立即结束。 ",
+    "只有会改变研究对象、方向或验收的歧义才澄清。术语或名字有多个常见含义时，问用户在哪遇到它或指哪个语境。 ",
+    "上一答若只说了出处，或只说了自己目前的猜测，继续问想弄清哪一点。先复述已知语境，别重复问领域。 ",
+    "澄清用 kind=clarify。understanding 短句复述当前理解，question 只问用户能提供的那一项，impact 写一句提问理由。 ",
+    "choices 可省略，最多三个。不要预设方向，不要让用户回答研究本身。公开资料和中文是系统约定，无需复述。 ",
+    "原题或最后的回复若已明确想了解什么、对比哪些对象或交付什么，直接用 kind=alignment，不再追问。 ",
+    "原样保留用户限定的对象、数量和交付要求。自行选例子仅限用户未指定时。 ",
+    "alignment 填全示例中的键。解释用 technical_research，决策用 decision_consulting。每项要求写明确结果及可核对条件。 ",
+    "来源按原题填 kind=original，用户回复填 kind=signal 和确切 signal_id，范围填 kind=input 与 field=scope。 ",
+    "每个要求只映射一次，选实际 work_nodes，使用输出 article 和验证 semantic。应用 planning_feedback。 ",
+    "清单确认由页面负责。不要提前回答问题或要求用户确认清单。"
 );
 
 pub(super) struct EarlyPlanner(pub Arc<dyn Executor>, pub &'static str);
@@ -104,11 +91,7 @@ impl FrozenInput {
             } => {
                 let question = question.trim();
                 let impact = impact.trim();
-                if question.is_empty()
-                    || impact.is_empty()
-                    || choices.len() > 3
-                    || choices.iter().any(|s| s.trim().is_empty())
-                {
+                if question.is_empty() || impact.is_empty() {
                     return Err(invalid_reply());
                 }
                 let reason = if self.preparing() {
@@ -117,7 +100,10 @@ impl FrozenInput {
                         question: question.to_owned(),
                         choices: choices
                             .iter()
-                            .map(|choice| choice.trim().to_owned())
+                            .map(|choice| choice.trim())
+                            .filter(|choice| !choice.is_empty())
+                            .take(3)
+                            .map(str::to_owned)
                             .collect(),
                         impact: impact.to_owned(),
                     }
@@ -127,8 +113,11 @@ impl FrozenInput {
                     lines.extend(
                         choices
                             .iter()
+                            .map(|choice| choice.trim())
+                            .filter(|choice| !choice.is_empty())
+                            .take(3)
                             .enumerate()
-                            .map(|(i, choice)| format!("{}. {}", i + 1, choice.trim())),
+                            .map(|(i, choice)| format!("{}. {}", i + 1, choice)),
                     );
                     lines.push(impact.to_owned());
                     lines.join("\n")
@@ -279,7 +268,7 @@ impl PlannerBridge {
             {
                 Err(error)
             }
-            _ if replaced => Ok(
+            Err(error) if replaced && error.code == "input_invalid" => Ok(
                 json!({"status":"already_submitted","next":"End this turn. No further tool calls are needed."}),
             ),
             Ok(mut output) if rejected.is_none() && self.frozen.preparing() => {
@@ -406,19 +395,16 @@ impl Executor for EarlyPlanner {
                 "work_nodes": work_nodes,
                 "planning_feedback": frozen.planning_feedback,
                 "proposal_examples": [
-                    {"kind":"clarify",
-                     "understanding":"你想了解 Atlas，目前名字指向的产品或领域还不明确。",
-                     "question":"你在哪里看到 Atlas 这个名字，或者它是哪个领域的？",
-                     "impact":"先确认指代才能选择相关资料。"},
+                    {"kind":"clarify","understanding":"","question":"","impact":"","choices":[]},
                     {"kind":"alignment","value":{
                         "purpose":"technical_research",
                         "basis":{
-                            "audience":null,"purpose":"解释自动备份怎样支持恢复。",
-                            "deliverables":["带一个恢复例子的说明"],"scope":["自动备份和恢复"],
+                            "audience":null,"purpose":"",
+                            "deliverables":[],"scope":[],
                             "non_goals":[],"constraints":[],"assumptions":[],"unknowns":[],
-                            "requirements":[{"id":"R1","result":"读者理解如何用备份进行恢复","completion":"例子说明备份、恢复和校验三个动作","origins":[{"kind":"original"}]}]
+                            "requirements":[{"id":"R1","result":"","completion":"","origins":[{"kind":"original"}]}]
                         },
-                        "coverage":{"selection_reason":"用证据支持备份与恢复流程。","requirements":[{"requirement_id":"R1","work_nodes":["scope","collect","revise"],"output":"article","check":"semantic"}]}
+                        "coverage":{"selection_reason":"","requirements":[{"requirement_id":"R1","work_nodes":["scope","collect","revise"],"output":"article","check":"semantic"}]}
                     }}
                 ]
             })
