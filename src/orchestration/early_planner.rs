@@ -36,6 +36,7 @@ pub(super) const PREPARATION_INSTRUCTION: &str = concat!(
     "原题或最后的回复若已明确想了解什么、对比哪些对象或交付什么，直接用 kind=alignment，不再追问。 ",
     "原样保留用户限定的对象、数量和交付要求。自行选例子仅限用户未指定时。 ",
     "alignment 填全示例中的键。解释用 technical_research，决策用 decision_consulting。每项要求写明确结果及可核对条件。 ",
+    "unknowns 无未决事项时填 []，有未决事项时每项必须是 {missing: 字符串, impact: 字符串}，不可填字符串。 ",
     "来源按原题填 kind=original，用户回复填 kind=signal 和确切 signal_id，范围填 kind=input 与 field=scope。 ",
     "每个要求只映射一次，选实际 work_nodes，使用输出 article 和验证 semantic。应用 planning_feedback。 ",
     "清单确认由页面负责。不要提前回答问题或要求用户确认清单。"
@@ -59,7 +60,7 @@ impl RapidPreparation {
         let scope = inputs["scope"]
             .as_str()
             .filter(|scope| *scope != crate::domain::DEFAULT_RESEARCH_SCOPE);
-        let probe_polysemy = scope.is_none() && bare_definition_request(question);
+        let probe_polysemy = scope.is_none() && bare_definition_term(question).is_some();
         let mut instruction = concat!(
             "你做分类，只回复可执行或待澄清。可执行：对象和所求明确，现有条件足够写一份针对性的方案，由研究员自己选具体例子和组织内容。待澄清：名字可指不同对象，或用户只陈述了对事物的初步理解但未说想搞懂哪一个具体问题，或评估决策缺必要背景。\n",
             "用户明确说了两项对比对象、举几个例子、为谁解释什么主题、解决哪个技术问题中的任意一项，并且不存在两个不同的研究对象时，一律可执行。用户最后一次补充优先。区分需求与答题细节：是否举历史上的例子不影响对象和交付物，确定不了说的是哪个项目会影响。\n"
@@ -161,7 +162,7 @@ impl RapidPreparation {
     }
 }
 
-fn bare_definition_request(question: &str) -> bool {
+fn bare_definition_term(question: &str) -> Option<&str> {
     let plain = question.trim().trim_end_matches(['?', '？']).trim_end();
     [
         "什么是",
@@ -173,8 +174,9 @@ fn bare_definition_request(question: &str) -> bool {
     ]
     .into_iter()
     .find_map(|prefix| plain.strip_prefix(prefix))
-    .is_some_and(|term| {
-        !term.trim().is_empty()
+    .map(str::trim)
+    .filter(|term| {
+        !term.is_empty()
             && term.chars().count() <= 28
             && !term.contains(['\n', '，', ',', '。', '；', ';', '：', ':'])
     })
@@ -366,7 +368,7 @@ impl PlannerBridge {
                 "只允许提交当前规划产物",
             ));
         }
-        let proposal = if self.frozen.preparing() && args.get("kind").is_some() {
+        let mut proposal = if self.frozen.preparing() && args.get("kind").is_some() {
             args
         } else {
             if args.get("slot").and_then(Value::as_str) != Some("proposal") {
@@ -374,8 +376,17 @@ impl PlannerBridge {
             }
             args.get_mut("value").ok_or_else(invalid_reply)?.take()
         };
-        if self.clarification_only && proposal["kind"] != "clarify" {
-            return Err(invalid_reply());
+        if self.clarification_only {
+            if proposal["kind"] != "clarify" {
+                return Err(invalid_reply());
+            }
+            if let Some(term) = bare_definition_term(&self.frozen.goal) {
+                // Ask for the user's context with their exact term. Do not assume a meaning.
+                proposal = json!({"kind":"clarify",
+                    "understanding":format!("你想弄清「{term}」的含义，目前还需要确认使用语境。"),
+                    "question":format!("你是在哪里遇到「{term}」的？也可以直接说它所在的领域。"),
+                    "impact":"使用语境会影响要解释的概念和相关例子。"});
+            }
         }
         Ok(json!({"slot":"proposal","value":self.frozen.proposal(proposal)?}))
     }
@@ -568,7 +579,7 @@ impl Executor for EarlyPlanner {
                         "basis":{
                             "audience":null,"purpose":"",
                             "deliverables":[],"scope":[],
-                            "non_goals":[],"constraints":[],"assumptions":[],"unknowns":[],
+                            "non_goals":[],"constraints":[],"assumptions":[],"unknowns":[{"missing":"","impact":""}],
                             "requirements":[{"id":"R1","result":"","completion":"","origins":[{"kind":"original"}]}]
                         },
                         "coverage":{"selection_reason":"","requirements":[{"requirement_id":"R1","work_nodes":["scope","collect","revise"],"output":"article","check":"semantic"}]}
