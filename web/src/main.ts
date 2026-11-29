@@ -408,7 +408,13 @@ function renderPreparation(data:View,id:string){
  if(snapshot.error||terminal.has(snapshot.status)||snapshot.status==='blocked'){
   indicator.append(element('h2','','准备未完成'),element('p','muted','原问题和已提交的澄清仍可查看。'));
   if(snapshot.error)notice(indicator,preparationTimeoutLabel(snapshot.current_state,snapshot.error)??researchError(snapshot.error));
-  indicator.append(link('重新准备','/','quiet'));main.append(indicator);return;
+  else if(data.goal?.stop?.stop_unknown_runs?.length)notice(indicator,'暂时无法确认模型是否已经停止。可以稍后刷新检查。');
+  else if(snapshot.status==='blocked')notice(indicator,'准备过程暂时无法继续。可以刷新检查当前状态。');
+  indicator.append(button('重新准备此问题','quiet',()=>{
+   const {question,scope,seed_urls}=snapshot.inputs;
+   draft={question,scope,urls:seed_urls.join('\n'),key:crypto.randomUUID()};navigate('/');
+  }));
+  main.append(indicator);return;
  }
  if(approval&&data.task_list&&alignment){
   const plan=data.task_list;

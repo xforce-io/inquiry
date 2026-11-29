@@ -1528,6 +1528,9 @@ impl Executor for Clarifying {
             } else if replies.is_empty() || clarify_twice && replies.len() < 2 {
                 if inv.entry.executor != "article.early-planner" {
                     json!({"protocol_version":1,"kind":"needs_input","input_schema_ref":"article-clarification","reason":"Which object is intended?"})
+                } else if replies.is_empty() && !sample {
+                    json!({"kind":"clarify","understanding":"The research subject is open.",
+                        "question":"Which domain?","choices":["Philosophy","Knowledge engineering"],"impact":"The choice determines the subject."})
                 } else if replies.is_empty() {
                     json!({"kind":"clarify","understanding":"你想弄清楚本体论的含义，目前还不知道你在哪个语境遇到它。",
                         "question":"你是在哪里遇到「本体论」这个词的？",
@@ -2451,7 +2454,7 @@ impl Executor for BrowserAgent {
             return Clarifying.execute(inv, tools, cancel).await;
         }
         if inv.entry.executor == "article.early-planner"
-            && question == "给零基础读者解释哲学中的本体论，提供两个例子"
+            && question == "给零基础读者解释哲学中的本体论，提供两个哲学例子"
         {
             let sample = json!({
                 "kind":"alignment","value":{
