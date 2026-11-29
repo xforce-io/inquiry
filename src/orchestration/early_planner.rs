@@ -23,17 +23,22 @@ pub(super) const INSTRUCTION: &str = concat!(
 );
 
 const PREPARATION_INSTRUCTION: &str = concat!(
-    "Have a conversation about what the user is trying to understand. Read the original question, flow_input, ",
-    "and every accepted signal_facts reply in order. Apply the latest explicit correction over earlier interpretations. ",
-    "When a consequential ambiguity remains, use kind=clarify and also include understanding: a short Chinese ",
-    "paraphrase of the user's question and context. Distinguish what the user said from what remains open. ",
-    "Ask one question that builds on the latest reply. If the user names where a term was encountered, acknowledge ",
-    "that context and ask what about that use they want to understand, only if it remains unclear. ",
-    "Do not repeat answered questions or ask the user to guess which field they must fill. ",
-    "Offer at most three plain choices without enumerating them in the question. ",
-    "If the user already supplied a concrete direction, generate the alignment. Their latest phrasing should be ",
-    "visible in the scope and intended outcome, with checkable deliverables and completion tests. ",
-    "Do not ask for confirmation in a clarification turn; the page will ask the user to confirm the completed checklist."
+    "For this preparation page, distinguish what the user has understood so far from what they want you to explain. ",
+    "Read the original question, the explicitly supplied scope and the accepted signal_facts in order. ",
+    "Apply the latest explicit correction over earlier interpretations. Public sources, Chinese and preserving unknowns ",
+    "are Inquiry defaults; do not paraphrase them as things the user said or wants to learn. ",
+    "When you clarify, also submit understanding: a short Chinese paraphrase of the user's question and context. ",
+    "If the first reply to an ambiguous term only says where it was encountered or offers a tentative interpretation, ",
+    "it locates the term but does not specify what the user wants to understand. You MUST return kind=clarify again. ",
+    "Acknowledge that context and ask one question about the gap the user wants to close in that context. Do not ask ",
+    "again which field the term belongs to, or assume they want a general introduction. For example, after someone ",
+    "says they saw a term in an architecture review and think it simply groups records, ask which distinction matters ",
+    "to them in that system, such as why that concept is needed or how it differs from the simpler approach. ",
+    "If the original input or an accepted reply already gives a concrete outcome, comparison or question, submit ",
+    "kind=alignment without optional follow-ups. Let the research choose examples when the user did not require specific ones. ",
+    "Reflect their latest phrasing in the intended outcome, scope, deliverables and completion tests. ",
+    "In clarification, offer up to three optional choices and allow a free answer. Do not ask for plan confirmation; ",
+    "the page will ask after the checklist is ready."
 );
 
 pub(super) struct EarlyPlanner(pub Arc<dyn Executor>);
