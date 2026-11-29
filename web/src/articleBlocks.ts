@@ -22,3 +22,7 @@ export function nestedListStart(lines: string[], start: number, parentIndent: nu
   const item = next < lines.length ? listItem(lines[next]) : null;
   return item && item.indent > parentIndent ? next : null;
 }
+
+export function quoteLine(line: string): string | null {
+  return line.match(/^ {0,3}>[ \t]?(.*)$/)?.[1] ?? null;
+}

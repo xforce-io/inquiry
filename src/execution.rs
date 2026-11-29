@@ -446,7 +446,7 @@ impl ExecutionSetup {
             .get_mut("local-readonly")
             .expect("local goal grant")
             .limits = goal_limits;
-        let digest = registry.profile_digest(crate::orchestration::PROFILE)?;
+        let digest = registry.profile_digest(crate::orchestration::ALIGNED_PROFILE)?;
         let runtime = Runtime::open_orchestrated(
             crate::budget::runtime_options(data.join("taskloop")),
             vec![],

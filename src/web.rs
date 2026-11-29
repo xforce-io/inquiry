@@ -161,6 +161,8 @@ struct Start {
     request_key: String,
     #[serde(default)]
     parent_goal_id: Option<String>,
+    #[serde(default)]
+    goal_aligned: bool,
 }
 async fn start(State(host): State<Host>, Json(req): Json<Start>) -> ApiResult {
     if req.question.trim().is_empty() {
@@ -181,6 +183,17 @@ async fn start(State(host): State<Host>, Json(req): Json<Start>) -> ApiResult {
         req.scope
     };
     if let Ok(goals) = host.runtime.goals() {
+        let (profile, template) = if req.goal_aligned {
+            (
+                crate::orchestration::ALIGNED_PROFILE,
+                crate::orchestration::ALIGNED_PROFILE,
+            )
+        } else {
+            (
+                crate::orchestration::PROFILE,
+                crate::orchestration::TEMPLATE,
+            )
+        };
         let receipt = goals
             .submit(
                 GoalRequest {
@@ -190,12 +203,12 @@ async fn start(State(host): State<Host>, Json(req): Json<Start>) -> ApiResult {
                     spec: GoalSpec {
                         goal: req.question.clone(),
                         inputs: json!({"question":req.question,"seed_urls":urls,"scope":scope}),
-                        profile_ref: crate::orchestration::PROFILE.into(),
+                        profile_ref: profile.into(),
                         planning: GoalPlanning {
                             mode: PlanningMode::Workflow,
                             max_revisions: 2,
                             max_planning_ms: 540_000,
-                            template_ref: Some(crate::orchestration::TEMPLATE.into()),
+                            template_ref: Some(template.into()),
                         },
                         limits: host.goal_limits.clone(),
                         parent_goal_id: req.parent_goal_id,
@@ -210,6 +223,14 @@ async fn start(State(host): State<Host>, Json(req): Json<Start>) -> ApiResult {
             host.port, receipt.goal_id
         );
         return Ok(Json(json!({"id":receipt.goal_id})));
+    }
+    if req.goal_aligned {
+        return Err(Error::new(
+            "capability_denied",
+            "/goal_aligned",
+            "当前运行配置不支持目标与验收对齐",
+        )
+        .into());
     }
     let id = host
         .runtime
@@ -275,6 +296,7 @@ async fn research(State(host): State<Host>, Path(id): Path<String>) -> ApiResult
             },
         };
         let active_stage = [
+            "align",
             "scope",
             "collect",
             "analyze",

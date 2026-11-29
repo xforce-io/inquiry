@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "inquiry:article-goal-alignment:v1",
+  "type": "object",
+  "properties": {
+    "purpose": {
+      "enum": [
+        "technical_research",
+        "decision_consulting"
+      ]
+    },
+    "basis": {
+      "$ref": "goal-basis@1"
+    },
+    "coverage": {
+      "$ref": "plan-coverage@1"
+    }
+  },
+  "required": [
+    "purpose",
+    "basis",
+    "coverage"
+  ],
+  "additionalProperties": false
+}

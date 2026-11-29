@@ -1191,9 +1191,55 @@ impl Executor for Agent {
     ) -> ExecutionOutcome {
         let role = tools.goal_context().unwrap().role;
         let (slot, value) = match role {
-            GoalRunRole::Planner { .. } => {
+            GoalRunRole::Planner { attempt } => {
                 let t = &inv.stage_input["template"];
-                let nodes=t["nodes"].as_object().unwrap().iter().map(|(id,n)| (id.clone(),json!({"capability_ref":n["capabilities"][0],"depends_on":n["depends_on"],"inputs":n["inputs"]}))).collect::<serde_json::Map<_,_>>();
+                let mut nodes=t["nodes"].as_object().unwrap().iter().map(|(id,n)| (id.clone(),json!({"capability_ref":n["capabilities"][0],"depends_on":n["depends_on"],"inputs":n["inputs"]}))).collect::<serde_json::Map<_,_>>();
+                if let Some(align) = nodes.get_mut("align") {
+                    let decision = inv.stage_input["goal"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("Decide");
+                    align["inputs"]["alignment"] = json!({
+                        "kind":"literal","value":{
+                            "purpose":if decision {"decision_consulting"} else {"technical_research"},
+                            "basis":{
+                                "audience":null,"purpose":inv.stage_input["goal"],"deliverables":["Report"],
+                                "scope":["Mechanism and its applicability"],"non_goals":[],"constraints":[],
+                                "requirements":[{"id":"R1","result":"Meet the original purpose",
+                                    "completion":"Address the question using saved evidence","origins":[{"kind":"original"}]}],
+                                "assumptions":[],"unknowns":[]
+                            },
+                            "coverage":{"selection_reason":"The report links to saved evidence and is independently reviewed.",
+                                "requirements":[{"requirement_id":"R1","work_nodes":["scope","synthesize","revise"],
+                                    "output":"article","check":"semantic"}]}
+                        }
+                    });
+                    let question = inv.stage_input["goal"].as_str().unwrap();
+                    let repair = question.starts_with("Repair");
+                    if question.starts_with("Omit") || repair {
+                        let alignment = &mut align["inputs"]["alignment"]["value"];
+                        alignment["basis"]["requirements"]
+                            .as_array_mut().unwrap().push(json!({
+                                "id":"R2","result":"No unmeasured implementation claims",
+                                "completion":"Use documented facts only","origins":[{"kind":"original"}]
+                            }));
+                        if repair && attempt > 1 {
+                            assert!(
+                                inv.stage_input["planning_feedback"]["check_results"]
+                                    .to_string()
+                                    .contains("R2")
+                            );
+                            alignment["coverage"]["requirements"]
+                                .as_array_mut()
+                                .unwrap()
+                                .push(json!({
+                                    "requirement_id":"R2","work_nodes":["synthesize","revise"],
+                                    "output":"article","check":"semantic"
+                                }));
+                        }
+                    }
+                }
+
                 (
                     "proposal",
                     json!({"protocol_version":1,"kind":"proposal","proposal":{"protocol_version":1,"goal_spec_digest":inv.stage_input["goal_spec_digest"],"profile_digest":inv.stage_input["profile_digest"],"planning_mode":"workflow","template_digest":inv.stage_input["template_digest"],"nodes":nodes,"outputs":t["outputs"],"checks":t["checks"]}}),
@@ -1278,6 +1324,11 @@ impl Executor for Agent {
                 // A data fail must reach revision rather than terminating the graph.
                 ("evaluation", evaluation(&input, "fail"))
             }
+            GoalRunRole::PlanCheck { .. } => {
+                let input: CheckInput = serde_json::from_value(inv.stage_input).unwrap();
+                assert_eq!(input.phase, CheckInputPhase::Plan);
+                ("evaluation", evaluation(&input, "pass"))
+            }
             GoalRunRole::FinalCheck { .. } => {
                 let input: CheckInput = serde_json::from_value(inv.stage_input).unwrap();
                 ("evaluation", evaluation(&input, self.final_verdict))
@@ -1307,8 +1358,32 @@ fn article_registry_freezes_without_running_a_model() {
     let (mut registry, _) =
         orchestration::registry(Path::new(env!("CARGO_MANIFEST_DIR")), &bindings).unwrap();
     let receipt = registry.validate_and_freeze(&bindings).unwrap();
-    assert_eq!(receipt.capabilities.len(), 8);
-    assert!(receipt.profiles.contains_key(orchestration::PROFILE));
+    for capability in [
+        "article-scope@1",
+        "article-collect@1",
+        "article-analysis@1",
+        "article-draft@1",
+        "article-review@1",
+        "article-revise@1",
+        "article-draft@2",
+        "article-revise@2",
+        "article-align@1",
+        "article-scope@3",
+        "article-analysis@3",
+        "article-draft@3",
+        "article-review@3",
+        "article-revise@3",
+    ] {
+        assert!(
+            receipt.capabilities.iter().any(|id| id == capability),
+            "{capability}"
+        );
+    }
+    assert!(receipt.profiles.contains_key("inquiry-article@1"));
+    assert_ne!(
+        receipt.profiles[orchestration::PROFILE],
+        receipt.profiles[orchestration::ALIGNED_PROFILE],
+    );
 }
 #[tokio::test]
 async fn data_review_failure_reaches_revision_and_final_goal_verdict_is_independent() {
@@ -1532,6 +1607,138 @@ impl HttpFixture {
         .unwrap()
     }
 }
+#[tokio::test]
+async fn goal_aligned_http_binds_the_final_evaluation_to_the_locked_goal_and_final_report() {
+    let app = HttpFixture::new(Arc::new(Agent {
+        final_verdict: "pass",
+    }))
+    .await;
+    let question = "Explain the mechanism and boundaries";
+    let (status, created) = app.request("POST", "/api/research", Some(json!({
+        "question":question,"scope":"Technical research for internal design","request_key":"aligned-web","goal_aligned":true
+    }))).await;
+    assert_eq!(status, 200, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let view = app.wait(id, "completed").await;
+    assert_eq!(view["goal"]["spec"]["goal"], question);
+    assert_eq!(
+        view["goal"]["spec"]["profile_ref"],
+        orchestration::ALIGNED_PROFILE
+    );
+    let outputs = view["outputs"].as_array().unwrap();
+    let alignment = outputs
+        .iter()
+        .find(|row| row["artifact"]["slot"] == "alignment")
+        .unwrap();
+    let article = outputs
+        .iter()
+        .find(|row| row["stage"] == "revise" && row["artifact"]["slot"] == "report")
+        .unwrap();
+    let plan = app
+        .runtime
+        .goals()
+        .unwrap()
+        .plan(id, &Caller::local())
+        .await
+        .unwrap();
+    let from_plan = article::alignment::Alignment::from_proposal(&plan.proposal).unwrap();
+    assert_eq!(serde_json::to_value(from_plan).unwrap(), alignment["value"]);
+    let receipts = view["evaluations"].as_array().unwrap();
+    assert_eq!(receipts.iter().filter(|r| r["phase"] == "plan").count(), 2);
+    let final_semantic = receipts
+        .iter()
+        .find(|r| r["phase"] == "goal_final" && r["check_id"] == "semantic")
+        .unwrap();
+    assert_eq!(
+        final_semantic["subject"]["targets"]["alignment"]["sha256"],
+        alignment["artifact"]["sha256"]
+    );
+    assert_eq!(
+        final_semantic["subject"]["targets"]["article"]["sha256"],
+        article["artifact"]["sha256"]
+    );
+    assert!(
+        final_semantic["evaluation"]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "goal_alignment")
+    );
+    app.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn goal_aligned_http_blocks_a_well_formed_plan_that_omits_a_mandatory_requirement() {
+    let app = HttpFixture::new(Arc::new(Agent {
+        final_verdict: "pass",
+    }))
+    .await;
+    let (status, created) = app.request("POST", "/api/research", Some(json!({
+        "question":"Omit unsupported implementation claims while explaining the mechanism",
+        "scope":"Technical research for internal design","request_key":"aligned-omission","goal_aligned":true
+    }))).await;
+    assert_eq!(status, 200, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let view = app.wait(id, "failed").await;
+    assert!(view["goal"]["plan_digest"].is_null());
+    let runs = view["goal"]["runs"].as_object().unwrap();
+    assert!(!runs.values().any(|r| r["role"]["kind"] == "node_member"));
+    let receipts = view["evaluations"].as_array().unwrap();
+    assert!(receipts.iter().any(|r| {
+        r["check_id"] == "goal_alignment"
+            && r["verdict"] == "fail"
+            && r["evaluation"]["results"][0]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("R2"))
+    }));
+    app.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn goal_aligned_http_repairs_missing_coverage_in_the_same_goal() {
+    let app = HttpFixture::new(Arc::new(Agent {
+        final_verdict: "pass",
+    }))
+    .await;
+    let question = "Repair coverage while retaining all requirements";
+    let (status, created) = app.request("POST", "/api/research", Some(json!({
+        "question":question,"scope":"Technical research for internal design","request_key":"aligned-repair","goal_aligned":true
+    }))).await;
+    assert_eq!(status, 200, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let view = app.wait(id, "completed").await;
+    assert_eq!(view["goal"]["spec"]["goal"], question);
+    let receipts = view["evaluations"].as_array().unwrap();
+    for verdict in ["fail", "pass"] {
+        assert!(receipts.iter().any(|receipt| {
+            receipt["check_id"] == "goal_alignment" && receipt["verdict"] == verdict
+        }));
+    }
+    let plan = app
+        .runtime
+        .goals()
+        .unwrap()
+        .plan(id, &Caller::local())
+        .await
+        .unwrap();
+    let alignment = article::alignment::Alignment::from_proposal(&plan.proposal).unwrap();
+    assert!(
+        alignment
+            .coverage
+            .requirements
+            .iter()
+            .any(|row| row.requirement_id == "R2")
+    );
+    let runs = view["goal"]["runs"].as_object().unwrap();
+    assert_eq!(
+        runs.values()
+            .filter(|run| run["role"]["kind"] == "planner")
+            .count(),
+        2
+    );
+    app.runtime.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn goal_http_preserves_versions_and_denies_cross_research_artifacts() {
     let fixture = HttpFixture::new(Arc::new(Agent {

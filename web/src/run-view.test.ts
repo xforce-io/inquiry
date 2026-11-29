@@ -77,7 +77,9 @@ assert(failed.working === 0, '失败不算进行中');
 assert(failed.messages.some((message) => message.id === 'end' && message.label === '研究未完成'), '工具失败不等于阶段回执，快照仍说明研究未完成');
 
 const waiting = projectRun(input({ status: 'waiting', stateId: 'await_sources', enabled: true, events: [] }));
-assert(waiting.messages.some((message) => message.id === 'wait' && message.status === 'waiting' && message.to === 'you'), '等待资料时明确向你要网址');
+assert(waiting.messages.some((message) => message.id === 'wait' && message.status === 'waiting' && message.to === 'you' && message.label === '请补充公开网址'), '等待资料时明确向你要网址');
+const clarifying = projectRun(input({ status: 'waiting', stateId: 'await_clarification', enabled: true, events: [] }));
+assert(clarifying.messages.some((message) => message.id === 'wait' && message.status === 'waiting' && message.to === 'you' && message.label === '请澄清研究目标'), '等待澄清时指出需要补充目标');
 
 const many = projectRun(
   input({
