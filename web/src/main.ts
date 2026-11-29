@@ -5,7 +5,7 @@ import { httpHref, splitInline } from './articleInline';
 import { buildSourceDocuments, resolveSourceMention, sourceMentionLabel, type SourceDocument, type ParagraphRange } from './sourceReferences';
 type ArticleLinks={aliases?:ReadonlyMap<string,number>;sources?:ReadonlyMap<string,SourceDocument>};
 type SourceSelection={sha256:string;ranges:readonly ParagraphRange[]};
-import { finalArticleLabel, runStatusLabel } from './articleStatus';
+import { finalArticleLabel, preparationTimeoutLabel, runStatusLabel } from './articleStatus';
 import { buildCitationAliases, resolveCitationIndex, type Citation, type Evidence } from './citationRefs';
 import { projectRun, renderRun, resetRunView, type RawEvent, type RunMode } from './run-view';
 
@@ -248,7 +248,7 @@ function goalDetail(data:View,id:string){
  for(const [index,[key,name]]of steps.entries()){const done=key==='final_evaluation'?(data.evaluations||[]).filter(e=>e.phase==='goal_final').length===2:goal.nodes[key]?.status==='succeeded';const active=snapshot.current_state===key||(aligned&&key==='align'&&['planning','clarifying','await_clarification'].includes(snapshot.current_state));const item=element('li',done?'done':active?'active':'');item.append(element('span','stage-point',done?'✓':String(index+1)),element('span','',name));timeline.append(item);}status.append(timeline);
  if(snapshot.current_state==='clarifying'&&snapshot.status==='running')status.append(element('p','muted','正在核对研究对象和用途，研究尚未开始。'));
  if(snapshot.current_state==='planning'&&snapshot.status==='running')status.append(element('p','muted',aligned?'正在确定研究目标、必需交付物与验收条件。':'正在核对研究对象与既定研究路径。'));
- if(snapshot.error)notice(status,researchError(snapshot.error));
+ if(snapshot.error)notice(status,(early?preparationTimeoutLabel(snapshot.current_state,snapshot.error):undefined)??researchError(snapshot.error));
  if(early&&snapshot.status==='waiting')goalWaiting(main,id,snapshot.revision,goal);
  main.append(status);
  const errors=element('div','read-error');errors.id='read-error';main.append(errors);
