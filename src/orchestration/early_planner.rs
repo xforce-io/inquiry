@@ -188,6 +188,7 @@ enum Reply {
         #[serde(default)]
         understanding: String,
         question: String,
+        #[serde(default)]
         choices: Vec<String>,
         impact: String,
     },

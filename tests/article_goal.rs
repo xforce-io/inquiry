@@ -1540,7 +1540,7 @@ impl Executor for Clarifying {
                 } else if replies.is_empty() {
                     json!({"kind":"clarify","understanding":"你想弄清楚本体论的含义，目前还不知道你在哪个语境遇到它。",
                         "question":"你是在哪里遇到「本体论」这个词的？",
-                        "choices":["哲学读物","技术或产品资料"],"impact":"这个词在不同语境指向不同的问题。"})
+                        "impact":"这个词在不同语境指向不同的问题。"})
                 } else {
                     let context = replies[0].payload["clarification"].as_str().unwrap();
                     json!({"kind":"clarify","understanding":format!("你想理解「本体论」在这个语境的含义：{context}"),
