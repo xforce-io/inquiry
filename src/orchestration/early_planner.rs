@@ -32,6 +32,8 @@ pub(super) const PREPARATION_INSTRUCTION: &str = concat!(
     "Apply the latest explicit correction over earlier interpretations. Public sources, Chinese and preserving unknowns ",
     "are Inquiry defaults; do not paraphrase them as things the user said or wants to learn. ",
     "When you clarify, also submit understanding: a short Chinese paraphrase of the user's question and context. ",
+    "For a bare term or name with multiple common meanings, ask where it came up or which meaning they intend. ",
+    "Do not assume one field or ask the user to answer the original research question. ",
     "If the first reply to an ambiguous term only says where it was encountered or offers a tentative interpretation, ",
     "it locates the term but does not specify what the user wants to understand. You MUST return kind=clarify again. ",
     "Acknowledge that context and ask one question about the gap the user wants to close in that context. Do not ask ",

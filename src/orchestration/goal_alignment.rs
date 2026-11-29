@@ -1,6 +1,8 @@
 //! Registration of the Goal-aligned research method. The previous Profiles remain readable.
 use super::*;
 
+const PLAN_SEMANTICS: &str = "goal_alignment_semantics";
+const PREPARATION_SEMANTICS: &str = "article-goal_alignment_semantics@2";
 const CHECK_EVIDENCE: &str = concat!(
     " In both candidate.evidence_refs and each results[].evidence_refs, copy only exact strings ",
     "from CheckInput.evidence_refs. That list is the complete allowlist. Put JSON paths, requirement IDs, ",
@@ -284,7 +286,7 @@ pub(super) fn register_profile(
             "Every required origin, work node, output and mandatory check is valid.",
         ),
         (
-            "goal_alignment_semantics",
+            PLAN_SEMANTICS,
             "article.agent",
             concat!(
                 "Compare the original goal, goal_inputs.scope, goal_inputs.seed_urls and runtime planning signals with the proposed alignment literal. ",
@@ -306,20 +308,29 @@ pub(super) fn register_profile(
                 "id":id,"instruction":instruction,"pass_condition":condition,"evidence_required":true
             })],
         )?;
-        r.register_checker(
-            &entry_ref,
-            CheckerContract {
-                entry_ref: entry_ref.clone(),
-                rules_ref,
-                result_slot: "evaluation".into(),
-                fresh_context: true,
-                goal_input_fields: vec![
-                    "scope".into(),
-                    "seed_urls".into(),
-                    CHECK_PLANNING_SIGNALS.into(),
-                ],
-            },
-        )?;
+        let checker = CheckerContract {
+            entry_ref: entry_ref.clone(),
+            rules_ref,
+            result_slot: "evaluation".into(),
+            fresh_context: true,
+            goal_input_fields: vec![
+                "scope".into(),
+                "seed_urls".into(),
+                CHECK_PLANNING_SIGNALS.into(),
+            ],
+        };
+        r.register_checker(&entry_ref, checker.clone())?;
+        if id == PLAN_SEMANTICS {
+            // Three clarification attempts still share the fixed 9-minute planning deadline.
+            check_entry(r, PREPARATION_SEMANTICS, executor, instruction, 180_000)?;
+            r.register_checker(
+                PREPARATION_SEMANTICS,
+                CheckerContract {
+                    entry_ref: PREPARATION_SEMANTICS.into(),
+                    ..checker
+                },
+            )?;
+        }
         requirements.push(json!({
             "id":id,"phase":"plan","checker_ref":entry_ref,"rules_digest":digest,"target_outputs":[],"required":true
         }));
@@ -397,6 +408,13 @@ fn register_preparation(
     template["version"] = json!("5");
     profile["version"] = json!("5");
     profile["planner_entry_ref"] = json!(early_planner::PREPARATION_ENTRY);
+    let semantics = profile["checks"]
+        .as_array_mut()
+        .expect("typed checks")
+        .iter_mut()
+        .find(|check| check["id"] == PLAN_SEMANTICS)
+        .expect("semantic plan check");
+    semantics["checker_ref"] = json!(PREPARATION_SEMANTICS);
     profile["templates"] = json!([PREPARATION_PROFILE]);
     profile["capabilities"]
         .as_array_mut()
