@@ -185,7 +185,7 @@ async fn start(State(host): State<Host>, Json(req): Json<Start>) -> ApiResult {
     if let Ok(goals) = host.runtime.goals() {
         let (profile, template) = if req.goal_aligned {
             (
-                crate::orchestration::ALIGNED_PROFILE,
+                crate::orchestration::EARLY_ALIGNED_PROFILE,
                 crate::orchestration::ALIGNED_PROFILE,
             )
         } else {
@@ -320,10 +320,13 @@ async fn research(State(host): State<Host>, Path(id): Path<String>) -> ApiResult
         } else {
             "await_clarification"
         });
+        let early = goal.spec.profile_ref == crate::orchestration::EARLY_ALIGNED_PROFILE;
         let stage = match goal.stage {
             taskloop::GoalStage::Planning | taskloop::GoalStage::PlanChecking => {
                 if goal.status == GoalStatus::Waiting {
                     "await_clarification"
+                } else if early && goal.stage == taskloop::GoalStage::Planning {
+                    "clarifying"
                 } else {
                     "planning"
                 }

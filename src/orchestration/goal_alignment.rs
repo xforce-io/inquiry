@@ -331,6 +331,21 @@ pub(super) fn register_profile(
     r.register_template(serde_json::from_value(json!({
         "id":"inquiry-article","version":"3","nodes":nodes,"outputs":outputs,"checks":checks
     }))?)?;
+    r.register_profile(serde_json::from_value(profile.clone())?)?;
+    r.register_entry(
+        early_planner::ENTRY,
+        entry(
+            early_planner::EXECUTOR,
+            early_planner::INSTRUCTION,
+            "article-planner-input",
+            &["artifact.write"],
+            &[("proposal", "_tl.planner-result@1")],
+            false,
+        ),
+        policy("early-planner", 180_000, 8),
+    )?;
+    profile["version"] = json!("4");
+    profile["planner_entry_ref"] = json!(early_planner::ENTRY);
     r.register_profile(serde_json::from_value(profile)?)?;
     Ok(capabilities)
 }

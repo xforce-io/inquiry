@@ -1193,36 +1193,34 @@ impl Executor for Agent {
         let (slot, value) = match role {
             GoalRunRole::Planner { attempt } => {
                 let t = &inv.stage_input["template"];
-                let mut nodes=t["nodes"].as_object().unwrap().iter().map(|(id,n)| (id.clone(),json!({"capability_ref":n["capabilities"][0],"depends_on":n["depends_on"],"inputs":n["inputs"]}))).collect::<serde_json::Map<_,_>>();
-                if let Some(align) = nodes.get_mut("align") {
-                    let decision = inv.stage_input["goal"]
+                let early = inv.entry.executor == "article.early-planner";
+                let mut nodes = serde_json::Map::new();
+                if !early {
+                    nodes = t["nodes"].as_object().unwrap().iter().map(|(id,n)| (id.clone(),json!({"capability_ref":n["capabilities"][0],"depends_on":n["depends_on"],"inputs":n["inputs"]}))).collect();
+                }
+                if early || nodes.contains_key("align") {
+                    let question = inv.stage_input[if early { "question" } else { "goal" }]
                         .as_str()
-                        .unwrap()
-                        .starts_with("Decide");
-                    align["inputs"]["alignment"] = json!({
-                        "kind":"literal","value":{
-                            "purpose":if decision {"decision_consulting"} else {"technical_research"},
-                            "basis":{
-                                "audience":null,"purpose":inv.stage_input["goal"],"deliverables":["Report"],
-                                "scope":["Mechanism and its applicability"],"non_goals":[],"constraints":[],
-                                "requirements":[{"id":"R1","result":"Meet the original purpose",
-                                    "completion":"Address the question using saved evidence","origins":[{"kind":"original"}]}],
-                                "assumptions":[],"unknowns":[]
-                            },
-                            "coverage":{"selection_reason":"The report links to saved evidence and is independently reviewed.",
-                                "requirements":[{"requirement_id":"R1","work_nodes":["scope","synthesize","revise"],
-                                    "output":"article","check":"semantic"}]}
-                        }
+                        .unwrap();
+                    let mut alignment = json!({
+                        "purpose":if question.starts_with("Decide") {"decision_consulting"} else {"technical_research"},
+                        "basis":{
+                            "audience":null,"purpose":question,"deliverables":["Report"],
+                            "scope":["Mechanism and its applicability"],"non_goals":[],"constraints":[],
+                            "requirements":[{"id":"R1","result":"Meet the original purpose",
+                                "completion":"Address the question using saved evidence","origins":[{"kind":"original"}]}],
+                            "assumptions":[],"unknowns":[]
+                        },
+                        "coverage":{"selection_reason":"The report links to saved evidence and is independently reviewed.",
+                            "requirements":[{"requirement_id":"R1","work_nodes":["scope","synthesize","revise"],
+                                "output":"article","check":"semantic"}]}
                     });
-                    let question = inv.stage_input["goal"].as_str().unwrap();
                     let repair = question.starts_with("Repair");
                     if question.starts_with("Omit") || repair {
-                        let alignment = &mut align["inputs"]["alignment"]["value"];
-                        alignment["basis"]["requirements"]
-                            .as_array_mut().unwrap().push(json!({
-                                "id":"R2","result":"No unmeasured implementation claims",
-                                "completion":"Use documented facts only","origins":[{"kind":"original"}]
-                            }));
+                        alignment["basis"]["requirements"].as_array_mut().unwrap().push(json!({
+                            "id":"R2","result":"No unmeasured implementation claims",
+                            "completion":"Use documented facts only","origins":[{"kind":"original"}]
+                        }));
                         if repair && attempt > 1 {
                             assert!(
                                 inv.stage_input["planning_feedback"]["check_results"]
@@ -1238,6 +1236,18 @@ impl Executor for Agent {
                                 }));
                         }
                     }
+                    if early {
+                        assert!(
+                            t.is_null(),
+                            "the model must not receive the frozen template"
+                        );
+                        tools.call("artifact.write", json!({"slot":"proposal","value":{"kind":"alignment","value":alignment}})).await.unwrap();
+                        return ExecutionOutcome::Completed {
+                            usage: json!({"controlled_fixture":true}),
+                        };
+                    }
+                    nodes.get_mut("align").unwrap()["inputs"]["alignment"] =
+                        json!({"kind":"literal","value":alignment});
                 }
 
                 (
@@ -1489,7 +1499,15 @@ impl Executor for Clarifying {
             GoalRunRole::Planner { .. }
         ) && inv.signal_facts.is_empty()
         {
-            tools.call("artifact.write",json!({"slot":"proposal","value":{"protocol_version":1,"kind":"needs_input","input_schema_ref":"article-clarification","reason":"Which object is intended?"}})).await.unwrap();
+            let value = if inv.entry.executor == "article.early-planner" {
+                json!({"kind":"clarify","question":"Which domain?","choices":["Philosophy","Knowledge engineering"],"impact":"The choice determines the subject."})
+            } else {
+                json!({"protocol_version":1,"kind":"needs_input","input_schema_ref":"article-clarification","reason":"Which object is intended?"})
+            };
+            tools
+                .call("artifact.write", json!({"slot":"proposal","value":value}))
+                .await
+                .unwrap();
             ExecutionOutcome::Completed {
                 usage: json!({"controlled_fixture":true}),
             }
@@ -1623,7 +1641,7 @@ async fn goal_aligned_http_binds_the_final_evaluation_to_the_locked_goal_and_fin
     assert_eq!(view["goal"]["spec"]["goal"], question);
     assert_eq!(
         view["goal"]["spec"]["profile_ref"],
-        orchestration::ALIGNED_PROFILE
+        orchestration::EARLY_ALIGNED_PROFILE
     );
     let outputs = view["outputs"].as_array().unwrap();
     let alignment = outputs
@@ -1824,10 +1842,35 @@ async fn goal_http_preserves_versions_and_denies_cross_research_artifacts() {
 #[tokio::test]
 async fn goal_clarification_replay_keeps_original_wait_identity_after_completion() {
     let fixture = HttpFixture::new(Arc::new(Clarifying)).await;
-    let id = fixture.create("clarify").await;
-    let view = fixture.wait(&id, "waiting").await;
+    let (code, created) = fixture
+        .request(
+            "POST",
+            "/api/research",
+            Some(json!({
+                "question":"What is ontology?", "request_key":"clarify", "goal_aligned":true
+            })),
+        )
+        .await;
+    assert_eq!(code, 200, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let view = fixture.wait(id, "waiting").await;
+    assert_eq!(view["snapshot"]["current_state"], "await_clarification");
+    assert!(view["goal"]["nodes"].as_object().unwrap().is_empty());
+    assert!(view["goal"]["plan_digest"].is_null());
     let wait = &view["goal"]["waiting"][0];
+    assert!(wait["reason"].as_str().unwrap().contains("1. Philosophy"));
     let input = json!({"urls":[],"clarification":"The official object and original scope","wait_id":wait["wait_id"],"nonce":wait["nonce"],"request_key":"clarification-once","expected_revision":view["snapshot"]["revision"]});
+    let mut blank = input.clone();
+    blank["clarification"] = json!("  ");
+    let (code, _) = fixture
+        .request("POST", &format!("/api/research/{id}/sources"), Some(blank))
+        .await;
+    assert_eq!(code, 400);
+    let refreshed = fixture.wait(id, "waiting").await;
+    assert_eq!(
+        refreshed["snapshot"]["revision"],
+        view["snapshot"]["revision"]
+    );
     let (code, receipt) = fixture
         .request(
             "POST",
@@ -1836,7 +1879,8 @@ async fn goal_clarification_replay_keeps_original_wait_identity_after_completion
         )
         .await;
     assert_eq!(code, 200, "{receipt}");
-    let finished = fixture.wait(&id, "completed").await;
+    let finished = fixture.wait(id, "completed").await;
+    assert_eq!(finished["goal"]["spec"]["goal"], "What is ontology?");
     let (code, replay) = fixture
         .request("POST", &format!("/api/research/{id}/sources"), Some(input))
         .await;
@@ -1849,6 +1893,49 @@ async fn goal_clarification_replay_keeps_original_wait_identity_after_completion
         again["goal"]["budget"]["runs_used"],
         finished["goal"]["budget"]["runs_used"]
     );
+    fixture.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn early_clarification_expires_before_any_research_node_is_created() {
+    let fixture = HttpFixture::new(Arc::new(Clarifying)).await;
+    let question = "What is ontology?";
+    let receipt = fixture
+        .runtime
+        .goals()
+        .unwrap()
+        .submit(
+            GoalRequest {
+                protocol_version: 1,
+                request_key: "expire-early-clarification".into(),
+                grant_ref: "local-readonly".into(),
+                spec: GoalSpec {
+                    goal: question.into(),
+                    inputs: json!({"question":question,"scope":"fixture","seed_urls":[]}),
+                    profile_ref: orchestration::EARLY_ALIGNED_PROFILE.into(),
+                    planning: GoalPlanning {
+                        mode: PlanningMode::Workflow,
+                        max_revisions: 2,
+                        max_planning_ms: 2_500,
+                        template_ref: Some(orchestration::ALIGNED_PROFILE.into()),
+                    },
+                    limits: orchestration::limits(),
+                    parent_goal_id: None,
+                    imports: vec![],
+                },
+            },
+            &Caller::local(),
+        )
+        .await
+        .unwrap();
+    let id = &receipt.goal_id;
+    let waiting = fixture.wait(id, "waiting").await;
+    assert_eq!(waiting["snapshot"]["current_state"], "await_clarification");
+    let expired = fixture.wait(id, "failed").await;
+    assert_eq!(expired["snapshot"]["error"]["code"], "planning_timeout");
+    assert_eq!(expired["goal"]["spec"]["goal"], question);
+    assert!(expired["goal"]["plan_digest"].is_null());
+    assert!(expired["goal"]["nodes"].as_object().unwrap().is_empty());
     fixture.runtime.shutdown().await.unwrap();
 }
 

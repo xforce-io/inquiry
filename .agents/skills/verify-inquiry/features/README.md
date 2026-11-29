@@ -59,3 +59,5 @@
 ## Issue #52 研究目标贯穿交付
 
 依据为 [设计 v1.1](../../../../docs/design/52-research-goal-alignment.md) §6、§8、§11。真实路径见[研究目标与验收](goal-alignment.md)。该验收涵盖 #52 S1–S5，并分别记录 TaskLoop #25/#26 适用的研究侧证据。
+
+Issue #54 S1–S3 沿用[研究目标与验收的首轮澄清路径](goal-alignment.md#首轮澄清issue-54)，验证顶部等待、直接规划和期限。

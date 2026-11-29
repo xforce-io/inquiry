@@ -2,10 +2,13 @@
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
+    ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
 };
 use taskloop::*;
+
+const CLARIFICATION_EFFORT: &str = "low";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -132,7 +135,10 @@ fn absolute_directory(path: &Path) -> Result<PathBuf> {
 fn install_codex_launcher(data: &Path, binary: &Path, effort: &str) -> Result<(PathBuf, Vec<u8>)> {
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-    if effort != crate::tier::HIGHER.effort && effort != crate::tier::ROUTINE.effort {
+    if effort != crate::tier::HIGHER.effort
+        && effort != crate::tier::ROUTINE.effort
+        && effort != CLARIFICATION_EFFORT
+    {
         return Err(invalid("/execution/codex", "启动器只注入已登记推理强度"));
     }
     let binary = binary
@@ -192,9 +198,23 @@ fn install_codex_launcher(_: &Path, _: &Path, _: &str) -> Result<(PathBuf, Vec<u
         "显式原生启动器当前仅支持Unix平台",
     ))
 }
+fn codex_launcher_path(data: &Path, binary: &Path, effort: &str) -> Result<(OsString, Vec<u8>)> {
+    let (directory, script) = install_codex_launcher(data, binary, effort)?;
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let paths = [
+        directory,
+        binary.parent().expect("absolute file parent").to_owned(),
+    ]
+    .into_iter()
+    .chain(std::env::split_paths(&inherited));
+    let path = std::env::join_paths(paths)
+        .map_err(|_| invalid("/execution/codex", "无法构造原生启动路径"))?;
+    Ok((path, script))
+}
 /// A validated assembly. Only the native adapter reads auth.json.
 pub struct ExecutionSetup {
     executor: Arc<MilkieExecutor>,
+    early_planner: Option<Arc<MilkieExecutor>>,
     discovery: Option<Arc<MilkieExecutor>>,
     trace: TraceOptions,
     policy: TracePolicy,
@@ -348,17 +368,16 @@ impl ExecutionSetup {
             },
         )?
         .args([cli.as_os_str()]);
-        let launcher = if let Some(binary) = codex_binary {
-            let (directory, script) = install_codex_launcher(&data, &binary, admitted.effort)?;
-            let inherited_path = std::env::var_os("PATH").unwrap_or_default();
-            let search = [
-                directory,
-                binary.parent().expect("absolute file parent").to_owned(),
-            ]
-            .into_iter()
-            .chain(std::env::split_paths(&inherited_path));
-            let path = std::env::join_paths(search)
-                .map_err(|_| invalid("/execution/codex", "无法构造原生启动路径"))?;
+        let early_planner = if let Some(binary) = &codex_binary {
+            let (path, _) = codex_launcher_path(&data, binary, CLARIFICATION_EFFORT)?;
+            Some(Arc::new(MilkieExecutor::new(
+                milkie.clone().env("PATH", path),
+            )?))
+        } else {
+            None
+        };
+        let launcher = if let Some(binary) = &codex_binary {
+            let (path, script) = codex_launcher_path(&data, binary, admitted.effort)?;
             milkie = milkie.env("PATH", path);
             script
         } else {
@@ -375,6 +394,7 @@ impl ExecutionSetup {
         };
         Ok(Self {
             executor: Arc::new(MilkieExecutor::new(milkie)?),
+            early_planner,
             discovery,
             trace: TraceOptions {
                 max_events_per_run: config.trace.max_events_per_run,
@@ -428,6 +448,9 @@ impl ExecutionSetup {
         } else {
             crate::orchestration::bindings(self.executor, version)
         };
+        if let Some(planner) = self.early_planner {
+            crate::orchestration::bind_early_planner(&mut bindings, planner);
+        }
         let grant = bindings
             .grants
             .get_mut("local-readonly")

@@ -205,12 +205,13 @@ function renderAlignment(value:Alignment):HTMLElement{
    const ul=element('ul');for(const item of items)ul.append(element('li','',item));
    card.append(element('h3','',title),ul);
  };
+ card.append(element('p','muted',coverage.selection_reason));
  list('研究范围',basis.scope);
  list('交付物',basis.deliverables);
  list('非目标',basis.non_goals);
  list('限制',basis.constraints);
  const requirements=element('details','question-full');
- requirements.append(element('summary','','查看必答要求与研究路径'),element('p','',coverage.selection_reason));
+ requirements.append(element('summary','','查看必答要求与研究路径'));
  const origins:Record<string,string>={original:'原始问题',input:'用户提供的背景',signal:'用户补充',inference:'推断'};
  for(const item of basis.requirements){
    const row=element('section','quality-item');
@@ -230,23 +231,28 @@ function goalDetail(data:View,id:string){
  main.append(link('← 新研究','/','back-link'));const address=element('p','research-address');address.append(element('span','','研究地址'),element('code','',location.origin+'/research/'+encodeURIComponent(id)));main.append(address);
  const heading=element('section','research-heading');heading.append(element('p','eyebrow','研究问题'),element('h1','',titleOf(snapshot.inputs.question)));
  const original=element('details','question-full');original.append(element('summary','','完整问题与研究范围'),element('pre','',snapshot.inputs.question+'\n\n研究范围：'+snapshot.inputs.scope));heading.append(original);if(goal.spec.parent_goal_id)heading.append(link('查看前次研究','/research/'+encodeURIComponent(goal.spec.parent_goal_id),'back-link'));main.append(heading);
+ const early=goal.spec.profile_ref==='inquiry-article@4';
  const status=element('section','status-card '+snapshot.status),row=element('div','status-row');
  const checkFailed=snapshot.status==='failed'&&(snapshot.progress.phase==='goal_checking'||goal.nodes.review?.status==='failed');
  const stopUnknown=(goal.stop?.stop_unknown_runs?.length??0)>0;
- row.append(element('strong','',runStatusLabel(snapshot.status,checkFailed,stopUnknown)));
+ const label=element('strong','',early&&snapshot.status==='running'&&snapshot.current_state==='clarifying'?'正在判断是否需要补充':early&&snapshot.status==='running'&&snapshot.current_state==='planning'?'正在校验研究计划':runStatusLabel(snapshot.status,checkFailed,stopUnknown));
+ label.setAttribute('role','status');row.append(label);
  if(!terminal.has(snapshot.status)&&snapshot.status!=='cancelling')row.append(button('停止研究','quiet danger',()=>void requestCancel(id)));
  row.append(button('刷新','quiet',()=>void load(id,true)));status.append(row);
  if(snapshot.status==='cancelling')status.append(element('p','muted','停止请求已受理，尚在等待实际停止确认。'));
  if(snapshot.status==='not_met')status.append(element('p','muted','执行已结束，文章仍未满足全部必需要求。已有文章、资料和缺口均保留。'));
  if(snapshot.status==='stopped')status.append(button('继续这项研究','primary',()=>void requestResume(id)));
  const timeline=element('ol','stage-list');const steps=[['scope','研究范围'],['collect','发现与保存'],['analyze','分析缺口'],['supplement','有界补查'],['synthesize','综合论证'],['draft','初稿'],['review','独立评价'],['revise','修订'],['final_evaluation','最终评价']];
- const aligned=goal.spec.profile_ref==='inquiry-article@3';
+ const aligned=early||goal.spec.profile_ref==='inquiry-article@3';
  if(aligned)steps.unshift(['align','目标与验收']);
- for(const [index,[key,name]]of steps.entries()){const done=key==='final_evaluation'?(data.evaluations||[]).filter(e=>e.phase==='goal_final').length===2:goal.nodes[key]?.status==='succeeded';const active=snapshot.current_state===key||(aligned&&key==='align'&&snapshot.current_state==='planning');const item=element('li',done?'done':active?'active':'');item.append(element('span','stage-point',done?'✓':String(index+1)),element('span','',name));timeline.append(item);}status.append(timeline);
+ for(const [index,[key,name]]of steps.entries()){const done=key==='final_evaluation'?(data.evaluations||[]).filter(e=>e.phase==='goal_final').length===2:goal.nodes[key]?.status==='succeeded';const active=snapshot.current_state===key||(aligned&&key==='align'&&['planning','clarifying','await_clarification'].includes(snapshot.current_state));const item=element('li',done?'done':active?'active':'');item.append(element('span','stage-point',done?'✓':String(index+1)),element('span','',name));timeline.append(item);}status.append(timeline);
+ if(snapshot.current_state==='clarifying'&&snapshot.status==='running')status.append(element('p','muted','正在核对研究对象和用途，研究尚未开始。'));
  if(snapshot.current_state==='planning'&&snapshot.status==='running')status.append(element('p','muted',aligned?'正在确定研究目标、必需交付物与验收条件。':'正在核对研究对象与既定研究路径。'));
- if(snapshot.error)notice(status,researchError(snapshot.error));main.append(status);
+ if(snapshot.error)notice(status,researchError(snapshot.error));
+ if(early&&snapshot.status==='waiting')goalWaiting(main,id,snapshot.revision,goal);
+ main.append(status);
  const errors=element('div','read-error');errors.id='read-error';main.append(errors);
- if(snapshot.status==='waiting')goalWaiting(main,id,snapshot.revision,goal);
+ if(!early&&snapshot.status==='waiting')goalWaiting(main,id,snapshot.revision,goal);
  const alignment=latest<Alignment>(data,'alignment');
  if(alignment)main.append(renderAlignment(alignment));
  const planningFailures=(data.evaluations||[]).filter(item=>item.phase==='plan'&&item.verdict!=='pass');
@@ -312,7 +318,11 @@ function diagnosticPanel(id:string){
 }
 function goalWaiting(main:HTMLElement,id:string,revision:number,goal:Goal){
  const wait=goal.waiting.find(w=>!w.consumed);if(!wait)return;
- const card=element('section','waiting-card');card.append(element('h2','','澄清研究问题或补充资料'),element('p','',wait.reason));
+ const early=goal.spec.profile_ref==='inquiry-article@4';
+ const card=element('section',early?'waiting-card clarification-card':'waiting-card');
+ card.append(element('h2','',early?'等待你补充':'澄清研究问题或补充资料'));
+ if(early)card.append(element('p','muted','研究尚未开始。请回答下面的问题，也可以用自己的话说明。'));
+ card.append(element('p','clarification-reason',wait.reason));
  const form=element('form'),label=element('label','','澄清内容');label.htmlFor='clarification';const text=element('textarea');text.id='clarification';text.rows=3;text.maxLength=4000;text.placeholder='补充已知信息，或说明目前未知以及能否按条件继续';
  const urlLabel=element('label','','补充公开网址（可选，每行一个）');urlLabel.htmlFor='goal-sources';const urls=element('textarea');urls.id='goal-sources';urls.rows=3;
  const state=clarificationDrafts.get(id)||{text:'',urls:'',key:crypto.randomUUID()};clarificationDrafts.set(id,state);text.value=state.text;urls.value=state.urls;
