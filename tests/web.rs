@@ -202,6 +202,26 @@ impl Fixture {
     }
 }
 #[tokio::test]
+async fn an_explicit_aligned_request_cannot_start_an_unaligned_research() {
+    let fixture = Fixture::new().await;
+    let key = "goal-alignment-request";
+    let (status, error) = fixture
+        .post(
+            "/api/research",
+            json!({"question":"How do readers interact with the WAL?","request_key":key,"goal_aligned":true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(error["code"], "capability_denied");
+    assert_eq!(error["path"], "/goal_aligned");
+    let legacy_id = fixture
+        .start(key, "How do writers interact with the WAL?")
+        .await;
+    assert!(!legacy_id.starts_with("goal-"));
+    fixture.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn host_origin_cookie_and_trusted_caller_are_enforced() {
     let f = Fixture::new().await;
     let r = Request::builder()

@@ -1,11 +1,13 @@
 //! Inquiry-owned finite research graph, registered through public TaskLoop contracts.
-use crate::article;
+use crate::article::{self, alignment};
+mod goal_alignment;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 use taskloop::*;
 
 pub const PROFILE: &str = "inquiry-article@2";
 pub const TEMPLATE: &str = "inquiry-article@2";
+pub const ALIGNED_PROFILE: &str = "inquiry-article@3";
 /// Explicit writing time allocation within the existing Goal budget.
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +42,14 @@ pub fn bindings(agent: Arc<dyn Executor>, version: String) -> HostBindings {
         .executor("article.agent", agent)
         .executor("article.collect", Arc::new(article::Native::Collect))
         .executor("article.integrity", Arc::new(article::Native::Integrity))
+        .executor(
+            "article.alignment-publish",
+            Arc::new(article::Native::PublishAlignment),
+        )
+        .executor(
+            "article.alignment-check",
+            Arc::new(article::Native::CheckAlignment),
+        )
         .tool(search.clone())
         .tool(Arc::new(article::FetchSource))
         .tool(Arc::new(article::ReadSource));
@@ -331,6 +341,7 @@ pub fn registry_with_stage_budgets(
         "inquiry-deep-article@0.4.5",
         &root.join("skills/inquiry-deep-article"),
     )?;
+    goal_alignment::register_resources(&mut r, root)?;
     let planner = "Plan ONLY the supplied frozen Workflow template. The original goal, flow_input.scope and signal_facts are authoritative. If the object is ambiguous or a decisive clarification is missing, use a focused inquiry.search query to check its identity; submit PlannerResult kind=needs_input,input_schema_ref=article-clarification,reason explaining exactly what the user must clarify. Never substitute another similarly named object. Search transport failure alone does not mean the user must provide URLs; preserve it as a service limitation rather than inventing missing user input. When clear, copy task_input.template into a PlanProposal: protocol_version=1, goal_spec_digest/profile_digest from task_input, planning_mode=workflow and EXACT template_digest from task_input. For each template node select its sole capability as capability_ref, copy depends_on/inputs, copy outputs/checks. Do not include capabilities or fillable_inputs in a proposal node. Do not add a template_ref field to PlanProposal (it belongs to GoalPlanning only). No extra nodes or execution here. Submit PlannerResult {protocol_version:1,kind:proposal,proposal:...} to proposal through artifact.write. Do not request plan approval when the question is already clear.";
     let planner = if native {
         planner.replace(
@@ -530,6 +541,14 @@ pub fn registry_with_stage_budgets(
             entry(executor, &instruction, input, &allowed, &outputs, skill),
             stage_policy,
         )?;
+        if goal_alignment::method_stage(id) {
+            goal_alignment::register_method_entry(
+                &mut r,
+                id,
+                entry(executor, &instruction, input, &allowed, &outputs, skill),
+                policy(id, ms, calls),
+            )?;
+        }
         if matches!(id, "article-draft" | "article-revise") {
             let mut claim_instruction = instruction.clone();
             claim_instruction.push_str(marked_sentence_clause());
@@ -556,26 +575,40 @@ pub fn registry_with_stage_budgets(
     } else {
         json!({"plan":{"schema_ref":"article-plan"}})
     };
-    r.register_capability(serde_json::from_value(capability(
-        "article-scope",
-        json!({"question":question_port()}),
-        scope_outputs,
-        true,
-    ))?)?;
+    goal_alignment::register_work_capability(
+        &mut r,
+        capability(
+            "article-scope",
+            json!({"question":question_port()}),
+            scope_outputs,
+            true,
+        ),
+    )?;
     let mut collect_inputs = json!({"plan":port("article-plan",true),"analysis":port("article-analysis",false),"corpus":port("article-corpus",false)});
     if native {
         collect_inputs["discoveries"] = port("article-discoveries", true);
     }
     r.register_capability(serde_json::from_value(capability("article-collect",collect_inputs,json!({"corpus":{"schema_ref":"article-corpus"},"archive":{"schema_ref":"article-archive"}}),false))?)?;
     let common = json!({"question":question_port(),"plan":port("article-plan",true),"corpus1":port("article-corpus",true),"corpus2":port("article-corpus",false),"analysis":port("article-analysis",false)});
-    r.register_capability(serde_json::from_value(capability(
-        "article-analysis",
-        common.clone(),
-        json!({"analysis":{"schema_ref":"article-analysis"}}),
-        true,
-    ))?)?;
+    goal_alignment::register_work_capability(
+        &mut r,
+        capability(
+            "article-analysis",
+            common.clone(),
+            json!({"analysis":{"schema_ref":"article-analysis"}}),
+            true,
+        ),
+    )?;
     if native {
-        r.register_capability(serde_json::from_value(capability("article-initial-analysis", common.clone(),json!({"analysis":{"schema_ref":"article-analysis"},"discoveries":{"schema_ref":"article-discoveries"}}),true))?)?;
+        goal_alignment::register_work_capability(
+            &mut r,
+            capability(
+                "article-initial-analysis",
+                common.clone(),
+                json!({"analysis":{"schema_ref":"article-analysis"},"discoveries":{"schema_ref":"article-discoveries"}}),
+                true,
+            ),
+        )?;
     }
     let mut writing = common;
     writing["analysis"] = port("article-analysis", true);
@@ -586,7 +619,7 @@ pub fn registry_with_stage_budgets(
         json!({"report":{"schema_ref":"article-report"}}),
         true,
     );
-    r.register_capability(serde_json::from_value(draft_cap.clone())?)?;
+    goal_alignment::register_work_capability(&mut r, draft_cap.clone())?;
     r.register_capability(serde_json::from_value(capability_version(draft_cap, "2"))?)?;
     writing["draft"] = port("article-report", true);
     writing["review"] = port("_tl.evaluation-candidate@1", true);
@@ -596,10 +629,13 @@ pub fn registry_with_stage_budgets(
         json!({"report":{"schema_ref":"article-report"}}),
         true,
     );
-    r.register_capability(serde_json::from_value(revise_cap.clone())?)?;
+    goal_alignment::register_work_capability(&mut r, revise_cap.clone())?;
     r.register_capability(serde_json::from_value(capability_version(revise_cap, "2"))?)?;
     let review_ports = json!({"draft":port("article-report",true),"plan":port("article-plan",true),"analysis":port("article-analysis",true),"corpus1":port("article-corpus",true),"corpus2":port("article-corpus",true)});
-    r.register_capability(serde_json::from_value(json!({"protocol_version":1,"id":"article-review","version":"1","kind":"work","inputs":review_ports,"outputs":{"evaluation":{"schema_ref":"_tl.evaluation-candidate@1"}},"gate":"_tl.schema@1","max_rule_check_ms":2000,"members":{"checker":{"entry_ref":"article-semantic@1","input_mode":"check_request"}},"join":{"kind":"object-by-worker","outputs":{"evaluation":{"kind":"member","member_id":"checker","slot":"evaluation"}}},"evaluation":{"purpose":"data","checker_ref":"article-semantic@1","target_ports":{"draft":"draft","plan":"plan","analysis":"analysis","corpus1":"corpus1","corpus2":"corpus2"}}}))?)?;
+    let review = json!({"protocol_version":1,"id":"article-review","version":"1","kind":"work","inputs":review_ports,"outputs":{"evaluation":{"schema_ref":"_tl.evaluation-candidate@1"}},"gate":"_tl.schema@1","max_rule_check_ms":2000,"members":{"checker":{"entry_ref":"article-semantic@1","input_mode":"check_request"}},"join":{"kind":"object-by-worker","outputs":{"evaluation":{"kind":"member","member_id":"checker","slot":"evaluation"}}},"evaluation":{"purpose":"data","checker_ref":"article-semantic@1","target_ports":{"draft":"draft","plan":"plan","analysis":"analysis","corpus1":"corpus1","corpus2":"corpus2"}}});
+    r.register_capability(serde_json::from_value(review.clone())?)?;
+    goal_alignment::register_review_capability(&mut r, review)?;
+
     let mut requirements = Vec::new();
     let mut plan_checks = BTreeMap::new();
     let semantic_rules = semantic_pass_conditions();
@@ -728,7 +764,7 @@ pub fn registry_with_stage_budgets(
     nodes_v2.get_mut("draft").expect("draft")["capabilities"] = json!(["article-draft@2"]);
     nodes_v2.get_mut("revise").expect("revise")["capabilities"] = json!(["article-revise@2"]);
     r.register_template(serde_json::from_value(json!({"id":"inquiry-article","version":"1","nodes":nodes.clone(),"outputs":outputs.clone(),"checks":plan_checks}))?)?;
-    r.register_template(serde_json::from_value(json!({"id":"inquiry-article","version":"2","nodes":nodes_v2,"outputs":outputs,"checks":plan_checks_v2}))?)?;
+    r.register_template(serde_json::from_value(json!({"id":"inquiry-article","version":"2","nodes":nodes_v2.clone(),"outputs":outputs,"checks":plan_checks_v2.clone()}))?)?;
     let mut profile_outputs = BTreeMap::new();
     for (alias, schema, cap) in [
         ("plan", "article-plan", "article-scope"),
@@ -786,7 +822,15 @@ pub fn registry_with_stage_budgets(
     profile_v2["outputs"]["draft"]["allowed_capabilities"] = json!(["article-draft@2"]);
     profile_v2["outputs"]["article"]["allowed_capabilities"] = json!(["article-revise@2"]);
     r.register_profile(serde_json::from_value(profile_v1)?)?;
-    r.register_profile(serde_json::from_value(profile_v2)?)?;
+    r.register_profile(serde_json::from_value(profile_v2.clone())?)?;
+    let aligned = goal_alignment::register_profile(
+        &mut r,
+        native,
+        profile_v2,
+        nodes_v2,
+        outputs,
+        plan_checks_v2,
+    )?;
     let receipt = r.validate_and_freeze(bindings)?;
     let options = OrchestrationOptions {
         grants: BTreeMap::from([(
@@ -795,11 +839,13 @@ pub fn registry_with_stage_budgets(
                 profile_digests: vec![
                     receipt.profiles["inquiry-article@1"].clone(),
                     receipt.profiles[PROFILE].clone(),
+                    receipt.profiles[ALIGNED_PROFILE].clone(),
                 ],
                 capabilities: {
                     let mut granted = capabilities.clone();
                     granted.push("article-draft@2".into());
                     granted.push("article-revise@2".into());
+                    granted.extend(aligned);
                     granted
                 },
                 tools: tools(),

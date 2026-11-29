@@ -6,6 +6,13 @@ const paragraph = 'A saved official statement with a real mechanism and limitati
 const quote = 'official statement';
 const semantic = ['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6'].map((id) => ({ id, verdict: 'pass' }));
 
+test('unknown stop is distinct from a pending request, a confirmed stop and other blockers', () => {
+  assert.equal(runStatusLabel('blocked', false, true), '停止尚未确认');
+  assert.equal(runStatusLabel('blocked', false), '研究已阻塞');
+  assert.equal(runStatusLabel('cancelling', false, true), '正在确认停止');
+  assert.equal(runStatusLabel('cancelled', false), '已停止');
+});
+
 test('a quote inside a different statement does not label the final article as 已达标', () => {
   assert.equal(paragraph.includes(quote), true);
   const label = finalArticleLabel({

@@ -1,5 +1,5 @@
 import './style.css';
-import { fencedBlock, listItem, nestedListStart } from './articleBlocks';
+import { fencedBlock, listItem, nestedListStart, quoteLine } from './articleBlocks';
 import { renderDiagram } from './articleDiagram';
 import { httpHref, splitInline } from './articleInline';
 import { buildSourceDocuments, resolveSourceMention, sourceMentionLabel, type SourceDocument, type ParagraphRange } from './sourceReferences';
@@ -15,8 +15,17 @@ type Fact={source_id:string;requested_url:string;final_url:string|null;captured_
 type Material={source_id:string;fact:Fact};
 type Report={answer_status:string;conclusion:string;citations:Citation[];limitations:string[]};
 type Output={artifact:Ref;value:unknown;stage?:string};
+type Alignment={
+ purpose:'technical_research'|'decision_consulting';
+ basis:{
+  audience:string|null;purpose:string|null;deliverables:string[];scope:string[];non_goals:string[];
+  constraints:string[];assumptions:string[];unknowns:{missing:string;impact:string}[];
+  requirements:{id:string;result:string;completion:string;origins:{kind:string;basis?:string}[]}[];
+ };
+ coverage:{selection_reason:string;requirements:{requirement_id:string;work_nodes:string[]}[]};
+};
 type Evaluation={phase:string;verdict:string;subject:{targets?:Record<string,{artifact_id:string;sha256:string}>};evaluation:{verdict:string;results:{id:string;verdict:string;message:string}[]}};
-type Goal={status:string;outcome:string|null;spec:{parent_goal_id?:string};nodes:Record<string,{status:string}>;evaluations?:{check_id:string;status:string;error?:{message:string}|null}[];waiting:{wait_id:string;nonce:string;reason:string;consumed:boolean}[]};
+type Goal={status:string;outcome:string|null;spec:{parent_goal_id?:string;profile_ref?:string};nodes:Record<string,{status:string}>;evaluations?:{check_id:string;status:string;error?:{message:string}|null}[];waiting:{wait_id:string;nonce:string;reason:string;consumed:boolean}[];stop?:{stop_unknown_runs?:readonly string[]}};
 type View={snapshot:Snapshot;outputs:Output[];engine?:string;read_only?:boolean;goal?:Goal;evaluations?:Evaluation[]};
 type Saved={artifact:Ref;value:{fact:Fact;paragraphs:string[]}|null;text:string|null};
 const app=document.querySelector<HTMLDivElement>('#app')!;
@@ -62,12 +71,13 @@ function rootPage(){const main=shell();main.className='create-page';main.innerHT
  const question=main.querySelector<HTMLTextAreaElement>('#question')!,urls=main.querySelector<HTMLTextAreaElement>('#seed-urls')!,scope=main.querySelector<HTMLTextAreaElement>('#scope')!;question.value=draft.question;urls.value=draft.urls;scope.value=draft.scope;if(draft.urls||draft.scope)main.querySelector<HTMLDetailsElement>('#options')!.open=true;
  for(const input of [question,urls,scope])input.addEventListener('input',()=>{draft={question:question.value,urls:urls.value,scope:scope.value,key:crypto.randomUUID()};});
  if(parentGoalId){const context=notice(main.querySelector<HTMLElement>('.compose-card')!,'正在基于先前研究创建一项新研究。原研究与成果保持可读。','info');context.append(link('查看原研究','/research/'+encodeURIComponent(parentGoalId)));}
- const form=main.querySelector<HTMLFormElement>('#create-form')!;form.addEventListener('submit',async e=>{e.preventDefault();const gen=generation;const submit=form.querySelector<HTMLButtonElement>('button')!;const errors=main.querySelector<HTMLElement>('#create-error')!;errors.replaceChildren();submit.disabled=true;for(const input of [question,urls,scope])input.disabled=true;submit.textContent='正在创建…';try{const result=await api<{id:string}>('/api/research',{question:draft.question,scope:draft.scope,parent_goal_id:parentGoalId,seed_urls:draft.urls.split('\n').map(s=>s.trim()).filter(Boolean),request_key:draft.key});if(gen===generation){draft={question:'',urls:'',scope:'',key:crypto.randomUUID()};parentGoalId=undefined;navigate('/research/'+encodeURIComponent(result.id));}}catch(err){if(gen===generation)notice(errors,errorText(err)+' 内容已保留，可再次提交。');}finally{if(gen===generation){submit.disabled=false;for(const input of [question,urls,scope])input.disabled=false;submit.textContent='开始研究 ↗';}}});
+ const form=main.querySelector<HTMLFormElement>('#create-form')!;form.addEventListener('submit',async e=>{e.preventDefault();const gen=generation;const submit=form.querySelector<HTMLButtonElement>('button')!;const errors=main.querySelector<HTMLElement>('#create-error')!;errors.replaceChildren();submit.disabled=true;for(const input of [question,urls,scope])input.disabled=true;submit.textContent='正在创建…';try{const result=await api<{id:string}>('/api/research',{question:draft.question,scope:draft.scope,parent_goal_id:parentGoalId,goal_aligned:true,seed_urls:draft.urls.split('\n').map(s=>s.trim()).filter(Boolean),request_key:draft.key});if(gen===generation){draft={question:'',urls:'',scope:'',key:crypto.randomUUID()};parentGoalId=undefined;navigate('/research/'+encodeURIComponent(result.id));}}catch(err){if(gen===generation)notice(errors,errorText(err)+' 内容已保留，可再次提交。');}finally{if(gen===generation){submit.disabled=false;for(const input of [question,urls,scope])input.disabled=false;submit.textContent='开始研究 ↗';}}});
 }
 function latest<T>(data:View,slot:string):T|null {const found=data.outputs.filter(o=>o.artifact.slot===slot).reduce<View['outputs'][number]|undefined>((latest,item)=>!latest||item.artifact.visit>latest.artifact.visit?item:latest,undefined);return found?found.value as T:null;}
 function titleOf(question:string){const explicit=question.match(/(?:^|\n)问题[：:]\s*([^\n]+)/);const text=explicit?.[1]||question.split('\n').find(s=>s.trim())||'研究';return text.length>180?text.slice(0,180)+'…':text;}
 function stateText(s:Snapshot){if(s.status==='waiting'&&s.current_state==='await_search')return '搜索服务暂不可用';if(s.status==='completed'&&s.business_outcome==='search_unavailable')return '搜索服务暂不可用 · 阶段成果';if(s.status==='completed')return s.business_outcome==='report_ready'?'报告就绪':'资料不足 · 阶段成果';return ({running:'研究进行中',created:'等待开始',waiting:'等待补充资料',blocked:'研究已阻塞',failed:'研究未完成',cancelling:'正在确认停止',cancelled:'已停止'} as Record<string,string>)[s.status]||'状态待核对';}
 function researchError(error:NonNullable<Snapshot['error']>){
+ if(error.code==='planning_timeout')return '研究规划期限已到，后续研究尚未开始。原问题已保留，可补齐信息后新建研究。';
  const slot=error.path?.match(/^\/outputs\/([^/]+)/)?.[1];
  if(error.code==='artifact_invalid'&&slot){const names:Record<string,string>={plan:'研究计划',candidates:'候选来源',materials:'留存资料',catalogue:'资料整理',analysis:'分析证据',report:'报告'};return `本阶段未提交可接纳的${names[slot]||'成果'}，研究未完成。已有成果仍保留；可调整范围后新建研究。`;}
  if(/[\u3400-\u9fff]/.test(error.message))return error.message;
@@ -112,6 +122,19 @@ function markdown(parent:HTMLElement,text:string,citations:Citation[],id:string,
    else{const pre=element('pre','article-code');pre.append(element('code','',fence.text));parent.append(pre);}
    i=fence.next;continue;
   }
+  if(quoteLine(lines[i])!==null){
+   const quote=element('blockquote','article-quote');
+   let paragraph=element('p');
+   for(;i<lines.length;i++){
+    const content=quoteLine(lines[i]);if(content===null)break;
+    if(!content.trim()){if(paragraph.hasChildNodes())quote.append(paragraph);paragraph=element('p');continue;}
+    if(paragraph.hasChildNodes())paragraph.append(' ');
+    inline(paragraph,content,citations,id,links);
+   }
+   if(paragraph.hasChildNodes())quote.append(paragraph);
+   if(quote.hasChildNodes())parent.append(quote);
+   continue;
+  }
   if(line.includes('|')&&i+1<lines.length&&/^\s*\|?\s*:?-{3}/.test(lines[i+1])){
    const table=element('table');const wrap=element('div','table-wrap');const cells=(s:string)=>s.trim().replace(/^\||\|$/g,'').split('|').map(s=>s.trim());const header=element('tr');
    for(const cell of cells(line)){const th=element('th');inline(th,cell,citations,id,links);header.append(th);}table.append(header);i+=2;
@@ -137,7 +160,7 @@ function markdown(parent:HTMLElement,text:string,citations:Citation[],id:string,
    parent.append(list);continue;
   }
   const paragraph=element('p');const chunk=[line];i++;
-  while(i<lines.length&&lines[i].trim()&&!/^#{1,4}\s/.test(lines[i].trim())&&!listItem(lines[i])&&!fencedBlock(lines,i)&&!lines[i].includes('|')){chunk.push(lines[i].trim());i++;}
+  while(i<lines.length&&lines[i].trim()&&!/^#{1,4}\s/.test(lines[i].trim())&&!listItem(lines[i])&&!fencedBlock(lines,i)&&quoteLine(lines[i])===null&&!lines[i].includes('|')){chunk.push(lines[i].trim());i++;}
   inline(paragraph,chunk.join(' '),citations,id,links);parent.append(paragraph);
  }
 }
@@ -167,6 +190,41 @@ function detail(data:View,id:string){if(data.engine==='goal'&&data.goal){goalDet
  const analysis=latest<{judgments:{text:string;limitations:string[]}[];gaps:string[]}>(data,'analysis');if(analysis){process.append(element('h3','','分析判断'));for(const j of analysis.judgments)process.append(element('p','',j.text));for(const gap of analysis.gaps)notice(process,gap,'info');}main.append(process);
  syncRun(s);
 }
+const workNames:Record<string,string>={
+ align:'锁定要求',scope:'界定范围',collect:'收集证据',analyze:'分析缺口',supplement:'补查',
+ synthesize:'综合论证',draft:'撰写初稿',review:'独立评价',revise:'修订成稿'
+};
+function renderAlignment(value:Alignment):HTMLElement{
+ const card=element('section','sources-card goal-alignment');
+ card.append(element('h2','','研究目标与验收'),element('p','eyebrow',value.purpose==='decision_consulting'?'决策咨询':'技术调研'));
+ const {basis,coverage}=value;
+ if(basis.purpose)card.append(element('p','',basis.purpose));
+ if(basis.audience)card.append(element('p','muted','报告使用者 · '+basis.audience));
+ const list=(title:string,items:string[])=>{
+   if(!items.length)return;
+   const ul=element('ul');for(const item of items)ul.append(element('li','',item));
+   card.append(element('h3','',title),ul);
+ };
+ list('研究范围',basis.scope);
+ list('交付物',basis.deliverables);
+ list('非目标',basis.non_goals);
+ list('限制',basis.constraints);
+ const requirements=element('details','question-full');
+ requirements.append(element('summary','','查看必答要求与研究路径'),element('p','',coverage.selection_reason));
+ const origins:Record<string,string>={original:'原始问题',input:'用户提供的背景',signal:'用户补充',inference:'推断'};
+ for(const item of basis.requirements){
+   const row=element('section','quality-item');
+   row.append(element('h4','',item.id+' · '+item.result),element('p','','达标条件 · '+item.completion));
+   row.append(element('p','muted',item.origins.map(origin=>origins[origin.kind]+(origin.basis?' · '+origin.basis:'')).join('；')));
+   const mapping=coverage.requirements.find(entry=>entry.requirement_id===item.id);
+   if(mapping)row.append(element('p','muted','承接环节 · '+mapping.work_nodes.map(node=>workNames[node]||node).join(' → ')+' · 最终稿独立评价'));
+   requirements.append(row);
+ }
+ card.append(requirements);
+ list('假设',basis.assumptions);
+ list('未决事项与影响',basis.unknowns.map(unknown=>unknown.missing+' · '+unknown.impact));
+ return card;
+}
 function goalDetail(data:View,id:string){
  const goal=data.goal!,snapshot=data.snapshot,main=shell();main.className='detail-page';
  main.append(link('← 新研究','/','back-link'));const address=element('p','research-address');address.append(element('span','','研究地址'),element('code','',location.origin+'/research/'+encodeURIComponent(id)));main.append(address);
@@ -174,18 +232,32 @@ function goalDetail(data:View,id:string){
  const original=element('details','question-full');original.append(element('summary','','完整问题与研究范围'),element('pre','',snapshot.inputs.question+'\n\n研究范围：'+snapshot.inputs.scope));heading.append(original);if(goal.spec.parent_goal_id)heading.append(link('查看前次研究','/research/'+encodeURIComponent(goal.spec.parent_goal_id),'back-link'));main.append(heading);
  const status=element('section','status-card '+snapshot.status),row=element('div','status-row');
  const checkFailed=snapshot.status==='failed'&&(snapshot.progress.phase==='goal_checking'||goal.nodes.review?.status==='failed');
- row.append(element('strong','',runStatusLabel(snapshot.status,checkFailed)));
+ const stopUnknown=(goal.stop?.stop_unknown_runs?.length??0)>0;
+ row.append(element('strong','',runStatusLabel(snapshot.status,checkFailed,stopUnknown)));
  if(!terminal.has(snapshot.status)&&snapshot.status!=='cancelling')row.append(button('停止研究','quiet danger',()=>void requestCancel(id)));
  row.append(button('刷新','quiet',()=>void load(id,true)));status.append(row);
  if(snapshot.status==='cancelling')status.append(element('p','muted','停止请求已受理，尚在等待实际停止确认。'));
  if(snapshot.status==='not_met')status.append(element('p','muted','执行已结束，文章仍未满足全部必需要求。已有文章、资料和缺口均保留。'));
  if(snapshot.status==='stopped')status.append(button('继续这项研究','primary',()=>void requestResume(id)));
  const timeline=element('ol','stage-list');const steps=[['scope','研究范围'],['collect','发现与保存'],['analyze','分析缺口'],['supplement','有界补查'],['synthesize','综合论证'],['draft','初稿'],['review','独立评价'],['revise','修订'],['final_evaluation','最终评价']];
- for(const [index,[key,name]]of steps.entries()){const done=key==='final_evaluation'?(data.evaluations||[]).filter(e=>e.phase==='goal_final').length===2:goal.nodes[key]?.status==='succeeded';const item=element('li',done?'done':snapshot.current_state===key?'active':'');item.append(element('span','stage-point',done?'✓':String(index+1)),element('span','',name));timeline.append(item);}status.append(timeline);
- if(snapshot.current_state==='planning'&&snapshot.status==='running')status.append(element('p','muted','正在核对研究对象与既定研究路径。'));
+ const aligned=goal.spec.profile_ref==='inquiry-article@3';
+ if(aligned)steps.unshift(['align','目标与验收']);
+ for(const [index,[key,name]]of steps.entries()){const done=key==='final_evaluation'?(data.evaluations||[]).filter(e=>e.phase==='goal_final').length===2:goal.nodes[key]?.status==='succeeded';const active=snapshot.current_state===key||(aligned&&key==='align'&&snapshot.current_state==='planning');const item=element('li',done?'done':active?'active':'');item.append(element('span','stage-point',done?'✓':String(index+1)),element('span','',name));timeline.append(item);}status.append(timeline);
+ if(snapshot.current_state==='planning'&&snapshot.status==='running')status.append(element('p','muted',aligned?'正在确定研究目标、必需交付物与验收条件。':'正在核对研究对象与既定研究路径。'));
  if(snapshot.error)notice(status,researchError(snapshot.error));main.append(status);
  const errors=element('div','read-error');errors.id='read-error';main.append(errors);
  if(snapshot.status==='waiting')goalWaiting(main,id,snapshot.revision,goal);
+ const alignment=latest<Alignment>(data,'alignment');
+ if(alignment)main.append(renderAlignment(alignment));
+ const planningFailures=(data.evaluations||[]).filter(item=>item.phase==='plan'&&item.verdict!=='pass');
+ if(planningFailures.length&&!alignment){
+   const rejected=element('section','sources-card');
+   rejected.append(element('h2','','研究计划待修正'));
+   for(const evaluation of planningFailures)for(const result of evaluation.evaluation.results){
+     if(result.verdict!=='pass')rejected.append(element('p','quality-message',result.message));
+   }
+   main.append(rejected);
+ }
  const articles=data.outputs.filter(o=>o.artifact.slot==='report');
  const selected=selectedVersions.get(id)||(articles.some(o=>o.stage==='revise')?'revise':'draft');
  const output=articles.find(o=>o.stage===selected);
@@ -204,7 +276,7 @@ function goalDetail(data:View,id:string){
    if(checkFailed&&selected==='revise')notice(quality,'最终质量检查未完成，当前文章保留可读，不能判为已达标。');
    for(const check of goal.evaluations||[])if(check.error)notice(quality,'检查错误：'+check.check_id+'。已有评价与文章均保留。');
    if(!evaluations.length)quality.append(element('p','muted','尚无针对该确切版本的已接纳评价。'));
-   const names:Record<string,string>={Q1:'问题覆盖',Q2:'机制解释',Q3:'跨源综合',Q4:'论证与证据',Q5:'反证与边界',Q6:'成稿与结论',citation_integrity:'引用核对',claim_paragraph:'主张句核对'};
+   const names:Record<string,string>={Q1:'问题覆盖',Q2:'机制解释',Q3:'跨源综合',Q4:'论证与证据',Q5:'反证与边界',Q6:'成稿与结论',citation_integrity:'引用核对',claim_paragraph:'主张句核对',goal_alignment:'本次目标达成情况'};
    for(const evaluation of evaluations)for(const result of evaluation.evaluation.results){const block=element('section','quality-item '+result.verdict);block.append(element('h3','',`${names[result.id]||result.id} · ${{pass:'达标',fail:'未达标',error:'检查错误'}[result.verdict]||'待核对'}`),element('p','quality-message',result.message));quality.append(block);}card.append(quality);main.append(card,run);
  }else{main.append(run);const empty=element('section','report-empty');empty.append(element('h2','','文章尚未形成'),element('p','muted','下方保留已接纳的范围、资料与分析。'));main.append(empty);}
  const sources=element('section','sources-card');sources.append(element('h2','','研究资料'));
@@ -241,7 +313,7 @@ function diagnosticPanel(id:string){
 function goalWaiting(main:HTMLElement,id:string,revision:number,goal:Goal){
  const wait=goal.waiting.find(w=>!w.consumed);if(!wait)return;
  const card=element('section','waiting-card');card.append(element('h2','','澄清研究问题或补充资料'),element('p','',wait.reason));
- const form=element('form'),label=element('label','','澄清内容');label.htmlFor='clarification';const text=element('textarea');text.id='clarification';text.rows=3;text.maxLength=4000;
+ const form=element('form'),label=element('label','','澄清内容');label.htmlFor='clarification';const text=element('textarea');text.id='clarification';text.rows=3;text.maxLength=4000;text.placeholder='补充已知信息，或说明目前未知以及能否按条件继续';
  const urlLabel=element('label','','补充公开网址（可选，每行一个）');urlLabel.htmlFor='goal-sources';const urls=element('textarea');urls.id='goal-sources';urls.rows=3;
  const state=clarificationDrafts.get(id)||{text:'',urls:'',key:crypto.randomUUID()};clarificationDrafts.set(id,state);text.value=state.text;urls.value=state.urls;
  const error=element('div'),submit=element('button','primary','补充并继续');submit.type='submit';

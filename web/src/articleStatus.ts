@@ -1,7 +1,7 @@
 export type CheckResult = { id: string; verdict: string };
 
 /** Run completion is a Goal status. It is not the final-article verdict. */
-export function runStatusLabel(status: string, checkFailed: boolean): string {
+export function runStatusLabel(status: string, checkFailed: boolean, stopUnknown = false): string {
   const labels: Record<string, string> = {
     running: '研究进行中',
     waiting: '等待澄清或补充',
@@ -11,7 +11,7 @@ export function runStatusLabel(status: string, checkFailed: boolean): string {
     cancelling: '正在确认停止',
     cancelled: '已停止',
     stopped: '研究已暂停',
-    blocked: '研究已阻塞',
+    blocked: stopUnknown ? '停止尚未确认' : '研究已阻塞',
   };
   return labels[status] || '状态待核对';
 }

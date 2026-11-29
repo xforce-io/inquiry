@@ -1,5 +1,6 @@
 //! Deep-article evidence contracts. Scheduling and result authority remain in TaskLoop.
 use async_trait::async_trait;
+pub mod alignment;
 mod archive;
 pub mod discovery;
 pub mod revise;
@@ -1968,6 +1969,8 @@ pub enum Native {
     Collect,
     CollectNative,
     Integrity,
+    PublishAlignment,
+    CheckAlignment,
 }
 #[async_trait]
 impl Executor for Native {
@@ -1992,6 +1995,8 @@ impl Executor for Native {
                         tools.call("artifact.write", json!({"slot":slot,"value":response[slot]})).await?;
                     }
                 }
+                Self::PublishAlignment => alignment::publish(&inv.stage_input, tools.as_ref()).await?,
+                Self::CheckAlignment => alignment::check_plan(&inv.stage_input, tools.as_ref()).await?,
                 Self::Integrity => {
                     let input: CheckInput = serde_json::from_value(inv.stage_input)?;
                     let CheckSubject::Artifacts { targets, .. } = &input.subject else { return Err(fault("需要确切报告目标")); };

@@ -6,7 +6,7 @@
   "scripts": {
     "build": "tsc --noEmit && vite build",
     "dev": "vite --host 127.0.0.1",
-    "test": "tsc --strict --target ES2022 --module CommonJS --outDir ../work/verify/web-tests src/citationRefs.ts src/articleStatus.ts src/articleInline.ts src/articleBlocks.ts && node --test tests/*.test.mjs"
+    "test": "tsc --strict --target ES2022 --module CommonJS --outDir ../work/verify/web-tests src/citationRefs.ts src/articleStatus.ts src/articleInline.ts src/articleBlocks.ts src/run-view.test.ts && node --test tests/*.test.mjs ../work/verify/web-tests/run-view.test.js"
   },
   "devDependencies": {
     "typescript": "5.9.3",

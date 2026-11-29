@@ -1769,7 +1769,7 @@ dependencies = [
 [[package]]
 name = "taskloop"
 version = "0.2.0"
-source = "git+https://github.com/xforce-io/taskloop.git?rev=6a2483aa101d7f73f49f842d44db19286a9d01bc#6a2483aa101d7f73f49f842d44db19286a9d01bc"
+source = "git+https://github.com/xforce-io/taskloop.git?rev=9707386fee1409fc04a0c8c6a9eabe1494bc28c8#9707386fee1409fc04a0c8c6a9eabe1494bc28c8"
 dependencies = [
  "async-trait",
  "chrono",

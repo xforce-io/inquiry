@@ -61,13 +61,23 @@ export type RunModel = {
 };
 
 const STAGES: Record<string, string> = {
+  planning: '制定研究计划',
+  align: '目标与验收',
   scope: '研究计划',
+  collect: '发现与保存',
   discover: '广泛检索',
   capture: '获取留存',
   catalogue: '整理资料',
   analyze: '分析论证',
+  supplement: '补查资料',
+  synthesize: '综合论证',
+  draft: '撰写初稿',
+  review: '独立评价',
+  revise: '修订报告',
+  final_evaluation: '最终评价',
   report: '形成报告',
   await_sources: '补充资料',
+  await_clarification: '目标澄清',
   await_search: '搜索重试',
 };
 
@@ -331,13 +341,16 @@ export function projectRun(input: RunInput): RunModel {
   });
 
   if (input.status === 'waiting') {
-    const waitingSearch = input.stateId === 'await_search';
+    const waiting = input.stateId === 'await_search'
+      ? { label: '搜索服务暂不可用', detail: '搜索服务暂不可用，稍后重试' }
+      : input.stateId === 'await_clarification'
+        ? { label: '请澄清研究目标', detail: '请回答研究页面中的澄清问题' }
+        : { label: '请补充公开网址', detail: '请补充公开网址后继续' };
     push({
       id: 'wait',
       from: 'research',
       to: 'you',
-      label: waitingSearch ? '搜索服务暂不可用' : '请补充公开网址',
-      detail: waitingSearch ? '搜索服务暂不可用，稍后重试' : '请补充公开网址后继续',
+      ...waiting,
       kind: 'reply',
       status: 'waiting',
       at: null,
