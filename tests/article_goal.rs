@@ -2385,6 +2385,37 @@ impl Executor for BrowserAgent {
         if question.contains("澄清") {
             return Clarifying.execute(inv, tools, cancel).await;
         }
+        if inv.entry.executor == "article.early-planner"
+            && question == "给零基础读者解释哲学中的本体论，提供两个例子"
+        {
+            let sample = json!({
+                "kind":"alignment","value":{
+                    "purpose":"technical_research",
+                    "basis":{
+                        "audience":"对哲学没有基础的读者", "purpose":"读者能复述哲学本体论的问题，并在两个具体场景中辨认它。",
+                        "deliverables":["一份中文入门解释，包含一个定义和两个例子"],
+                        "scope":["哲学本体论的核心问题", "两个场景中的存在与类别问题"],
+                        "non_goals":["数据建模及知识工程中的本体"], "constraints":["避免未解释的哲学术语"],
+                        "requirements":[
+                            {"id":"R1","result":"解释哲学本体论研究什么","completion":"用通俗定义说明什么存在、存在者如何分类两个问题，并解释必要术语。","origins":[{"kind":"original"}]},
+                            {"id":"R2","result":"用两个场景说明如何提出本体论问题","completion":"给出两个不同的例子，各说明讨论对象、提出的问题，以及它为什么属于本体论。","origins":[{"kind":"original"}]}
+                        ],
+                        "assumptions":[],"unknowns":[]
+                    },
+                    "coverage":{"selection_reason":"先建立术语边界，再用保存的来源核对定义和例子。","requirements":[
+                        {"requirement_id":"R1","work_nodes":["scope","collect","synthesize","revise"],"output":"article","check":"semantic"},
+                        {"requirement_id":"R2","work_nodes":["analyze","synthesize","revise"],"output":"article","check":"semantic"}
+                    ]}
+                }
+            });
+            tools
+                .call("artifact.write", json!({"slot":"proposal","value":sample}))
+                .await
+                .unwrap();
+            return ExecutionOutcome::Completed {
+                usage: json!({"controlled_fixture":true}),
+            };
+        }
         let verdict = if question.contains("未达标") {
             "fail"
         } else if question.contains("检查错误") {

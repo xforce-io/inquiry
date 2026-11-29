@@ -115,3 +115,9 @@
 .preparation-steps li{padding:8px 0;border-bottom:1px solid #e8eddf}
 .preparation-steps p{margin:4px 0}
 .preparation-actions{margin-top:18px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.checklist-goal{padding:16px 18px;background:#f0f2e8;border:1px solid #e1e6d8;border-radius:12px}
+.checklist-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 16px;margin:10px 0 0;font-size:13px;line-height:1.55}
+.checklist-facts dt{color:#637358}.checklist-facts dd{margin:0;overflow-wrap:anywhere}
+.checklist-graph{margin:0}.checklist-graph img{display:block;max-width:none;width:auto}.checklist-graph .diagram-viewport{overflow:auto;border:1px solid #e3e8da;border-radius:10px;padding:12px}
+.preparation-steps{padding:0}.checklist-step{border-top:1px solid #e8eddf;padding:10px 0}.checklist-step summary{cursor:pointer;font-weight:550}.checklist-step code{overflow-wrap:anywhere}
+.checklist-criteria h4{margin-bottom:5px}.checklist-criteria h4,.checklist-criteria dd{overflow-wrap:anywhere}

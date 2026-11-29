@@ -19,7 +19,7 @@ function loadRenderer() {
   return renderer;
 }
 
-export async function renderDiagram(host: HTMLElement, source: string): Promise<void> {
+export async function renderDiagram(host: HTMLElement, source: string, label = '架构与流程图'): Promise<void> {
   const status = document.createElement('p');
   status.className = 'muted';
   status.setAttribute('role', 'status');
@@ -44,9 +44,9 @@ export async function renderDiagram(host: HTMLElement, source: string): Promise<
     viewport.className = 'diagram-viewport';
     viewport.tabIndex = 0;
     viewport.setAttribute('role', 'region');
-    viewport.setAttribute('aria-label', '架构与流程图，可横向滚动');
+    viewport.setAttribute('aria-label', label + '，可横向滚动');
     const image = document.createElement('img');
-    image.alt = '报告中的架构与流程图，文字描述可在图表源码中查看';
+    image.alt = label;
     // SVG in image context cannot run scripts, navigate, or load external resources.
     const clean = DOMPurify.sanitize(svg, { USE_PROFILES: { svg: true, svgFilters: true }, FORBID_TAGS: ['a', 'foreignObject', 'image'], FORBID_ATTR: ['href', 'xlink:href'] });
     image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(clean)}`;
@@ -55,7 +55,7 @@ export async function renderDiagram(host: HTMLElement, source: string): Promise<
     viewport.append(image);
     const caption = document.createElement('figcaption');
     caption.className = 'muted';
-    caption.textContent = '架构与流程图 · 可横向滚动查看';
+    caption.textContent = label + ' · 可横向滚动查看';
     host.insertBefore(caption, details);
     host.insertBefore(viewport, details);
     status.remove();

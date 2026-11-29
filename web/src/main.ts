@@ -26,7 +26,11 @@ type Alignment={
 };
 type Evaluation={phase:string;verdict:string;subject:{targets?:Record<string,{artifact_id:string;sha256:string}>};evaluation:{verdict:string;results:{id:string;verdict:string;message:string}[]}};
 type GoalWait={wait_id:string;nonce:string;reason:string;consumed:boolean;node_id?:string|null};
-type Checklist={plan_digest:string;proposal:{nodes:Record<string,{depends_on:string[]}>;outputs:Record<string,{node_id:string}>;checks:Record<string,{phase:string;targets:string[]}>}};
+type Checklist={plan_digest:string;proposal:{
+ nodes:Record<string,{depends_on:string[];inputs:Record<string,{kind:string;node_id?:string;port?:string}>}>;
+ outputs:Record<string,{node_id:string;port:string}>;
+ checks:Record<string,{phase:string;targets:string[];checker_ref:string}>;
+}};
 type Goal={status:string;outcome:string|null;spec:{parent_goal_id?:string;profile_ref?:string};nodes:Record<string,{status:string}>;evaluations?:{check_id:string;status:string;error?:{message:string}|null}[];waiting:GoalWait[];stop?:{stop_unknown_runs?:readonly string[]}};
 type View={snapshot:Snapshot;outputs:Output[];engine?:string;read_only?:boolean;goal?:Goal;evaluations?:Evaluation[];task_list?:Checklist|null};
 type Saved={artifact:Ref;value:{fact:Fact;paragraphs:string[]}|null;text:string|null};
@@ -246,25 +250,69 @@ function rememberTurn(id:string,turn:PreparationTurn){
 const approvalKeys=new Map<string,{waitId:string;revision:number;key:string}>();
 const outputNames:Record<string,string>={alignment:'目标依据',plan:'研究范围',article:'最终报告',draft:'初稿',analysis:'综合分析',analysis_initial:'首轮分析与缺口',corpus1:'第一轮证据',corpus2:'补查证据',review:'独立评价',archive1:'来源存档',archive2:'补查来源存档'};
 const checkNames:Record<string,string>={goal_alignment:'目标、产物和验证覆盖',goal_alignment_semantics:'原始意图独立核对',integrity:'报告与引用完整性',semantic:'最终稿独立验收'};
+const checkPurpose:Record<string,string>={
+ goal_alignment:'核对每项必需要求是否有真实来源，并对应到实际步骤、产物和必需检查。',
+ goal_alignment_semantics:'独立核对计划是否忠实于原问题和已提交的补充，是否遗漏关键要求或预设结论。',
+ integrity:'核对引用、保存来源版本、论证来源关系和带引用句子的原文一致性。',
+ semantic:'独立对照报告和保存的证据，核对每项任务的达标条件，以及问题覆盖、机制、论证、反证和边界。'
+};
 function renderChecklist(plan:Checklist,value:Alignment):HTMLElement{
  const card=element('section','sources-card preparation-checklist');
- card.append(element('h2','','任务清单'),element('h3','','Goal'),element('p','',value.basis.purpose||'按下列必需要求完成研究。'));
- const tasks=element('ol','preparation-steps');
- for(const id of Object.keys(workNames).filter(key=>key!=='align'&&key in plan.proposal.nodes)){
-  const item=element('li'),outputs=Object.entries(plan.proposal.outputs).filter(([,output])=>output.node_id===id).map(([alias])=>outputNames[alias]||alias);
-  const requirements=value.coverage.requirements.filter(row=>row.work_nodes.includes(id)).map(row=>row.requirement_id);
-  item.append(element('strong','',workNames[id]),element('p','muted',outputs.length?'产物 · '+outputs.join('、'):'产物 · 本步骤结果供后续环节使用'));
-  if(requirements.length)item.append(element('p','muted','验收要求 · '+requirements.join('、')));
-  tasks.append(item);
+ card.append(element('h2','','任务清单'));
+ const {basis,coverage}=value;
+ const goal=element('section','checklist-goal');goal.append(element('h3','','Goal 与交付物'));
+ const facts=element('dl','checklist-facts');
+ const fact=(label:string,items:(string|null)[])=>{const visible=items.filter((item):item is string=>Boolean(item));if(visible.length)facts.append(element('dt','',label),element('dd','',visible.join('；')));};
+ fact('用途',[basis.purpose]);fact('面向谁',[basis.audience]);fact('交付物',basis.deliverables);fact('研究范围',basis.scope);
+ fact('限制',basis.constraints);fact('范围以外',basis.non_goals);fact('假设',basis.assumptions);fact('未决事项',basis.unknowns.map(x=>x.missing+' · '+x.impact));
+ goal.append(facts);card.append(goal);
+
+ const {nodes,outputs,checks}=plan.proposal;
+ const work=Object.keys(nodes).filter(id=>id!=='align'&&id!=='approve');
+ const ids=new Map(work.map((id,index)=>[id,'step'+index]));
+ const name=(id:string)=>workNames[id]||id;
+ const produced=(id:string)=>Object.entries(outputs).filter(([,out])=>out.node_id===id).map(([alias])=>outputNames[alias]||alias);
+ const graph=element('figure','checklist-graph');
+ const diagram=['flowchart LR'];
+ for(const id of work){
+  // Mermaid identifiers are generated here. The title is reduced to plain text.
+  const label=name(id).replace(/[^\p{L}\p{N} _-]/gu,' ');
+  diagram.push(`${ids.get(id)}["${label}"]`);
+  for(const parent of nodes[id].depends_on)if(ids.has(parent))diagram.push(`${ids.get(parent)} --> ${ids.get(id)}`);
  }
- card.append(element('h3','','执行步骤与产物'),tasks);
- const checks=element('ul');for(const [id,check] of Object.entries(plan.proposal.checks)){
-  const phase=check.phase==='plan'?'计划校验':'成果验收';
-  checks.append(element('li','',phase+' · '+(checkNames[id]||id)+(check.targets.length?' · '+check.targets.map(alias=>outputNames[alias]||alias).join('、'):'')));
+ card.append(element('h3','','执行依赖图'),element('p','muted','箭头指向下游步骤。确认任务清单后，步骤按实际依赖执行。'),graph);
+ void renderDiagram(graph,diagram.join('\n'),'执行依赖图');
+ const tasks=element('div','preparation-steps');
+ for(const id of [...Object.keys(workNames).filter(id=>ids.has(id)),...work.filter(id=>!(id in workNames))]){
+  const node=nodes[id],item=element('details','checklist-step');item.append(element('summary','',name(id)));
+  const prerequisites=node.depends_on.filter(dep=>ids.has(dep)).map(name);
+  const artifacts=Object.values(node.inputs).flatMap(input=>{
+   if(input.kind!=='node'||!input.node_id||!ids.has(input.node_id))return [];
+   const alias=Object.keys(outputs).find(key=>outputs[key].node_id===input.node_id&&outputs[key].port===input.port);
+   return [alias?outputNames[alias]||alias:name(input.node_id)+' · '+(input.port||'步骤产物')];
+  });
+  const details=element('dl','checklist-facts');
+  details.append(element('dt','','前置步骤'),element('dd','',prerequisites.join('、')||'确认任务清单'),element('dt','','输入产物'),element('dd','',[...new Set(artifacts)].join('、')||'研究问题与目标依据'),element('dt','','输出产物'),element('dd','',produced(id).join('、')||'供下游步骤使用'));
+  item.append(details);tasks.append(item);
  }
- card.append(element('h3','','验证与最终验收'),checks);
- const alignment=renderAlignment(value);alignment.querySelector('details')!.open=true;
- card.append(alignment);
+ card.append(element('h3','','步骤与产物详情'),tasks);
+
+ const criteria=element('div','checklist-criteria');
+ for(const requirement of basis.requirements){
+  const row=element('section','quality-item');row.append(element('h4','',requirement.id+' · '+requirement.result));
+  const mapping=coverage.requirements.find(entry=>entry.requirement_id===requirement.id);
+  const facts=element('dl','checklist-facts');facts.append(element('dt','','达标条件'),element('dd','',requirement.completion));
+  if(mapping){facts.append(element('dt','','承接步骤'),element('dd','',mapping.work_nodes.map(name).join('、')),element('dt','','核对产物'),element('dd','',outputNames[mapping.output]||mapping.output),element('dt','','验证器'),element('dd','',checkNames[mapping.check]||mapping.check));}
+  row.append(facts);criteria.append(row);
+ }
+ card.append(element('h3','','逐项目标验收'),criteria);
+ const verifiers=element('div','checklist-verifiers');
+ for(const [id,check] of Object.entries(checks)){
+  const row=element('details','checklist-step');const phase=check.phase==='plan'?'计划校验':'成果验收';
+  row.append(element('summary','',phase+' · '+(checkNames[id]||id)),element('p','',checkPurpose[id]||'按计划配置的验证规则检查。'),element('p','muted','检查对象 · '+(check.targets.length?check.targets.map(alias=>outputNames[alias]||alias).join('、'):'研究问题、目标依据及计划')),element('code','muted',check.checker_ref));
+  verifiers.append(row);
+ }
+ card.append(element('h3','','验证器详情'),verifiers);
  return card;
 }
 function prepareQuestion(main:HTMLElement,id:string,view:View,wait:GoalWait){
