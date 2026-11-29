@@ -236,18 +236,61 @@ function renderAlignment(value:Alignment):HTMLElement{
 }
 const preparationUrl=(id:string)=>'/?prepare='+encodeURIComponent(id);
 const executionUrl=(id:string)=>'/research/'+encodeURIComponent(id);
-type PreparationTurn={waitId:string;question:string;answer:string;understanding?:string;correction?:boolean};
+type PreparationReply={clarification:string;urls:string[];wait_id:string;nonce:string;request_key:string;expected_revision:number};
+type PreparationTurn={waitId:string;question:string;answer:string;understanding?:string;correction?:boolean;reply?:PreparationReply};
 const preparationDrafts=new Map<string,{text:string;key:string;correction:boolean}>();
 const preparationTurns=new Map<string,PreparationTurn[]>();
+const preparationSending=new Set<string>();
+const preparationRetryAt=new Map<string,number>();
+const preparationErrors=new Map<string,string>();
+let renderedPreparationHistory='';
 function turnsFor(id:string):PreparationTurn[]{
  const known=preparationTurns.get(id);if(known)return known;
  let restored:PreparationTurn[]=[];
- try{const value=JSON.parse(sessionStorage.getItem('inquiry-preparation-'+id)||'[]');if(Array.isArray(value))restored=value.filter(item=>typeof item?.waitId==='string'&&typeof item?.question==='string'&&typeof item?.answer==='string');}catch{}
+ try{
+  const value=JSON.parse(sessionStorage.getItem('inquiry-preparation-'+id)||'[]');
+  if(Array.isArray(value))restored=value.filter(item=>{
+   if(typeof item?.waitId!=='string'||typeof item.question!=='string'||typeof item.answer!=='string')return false;
+   const reply=item.reply;
+   return reply===undefined||reply?.wait_id===item.waitId&&typeof reply.nonce==='string'&&typeof reply.request_key==='string'&&
+    typeof reply.clarification==='string'&&Array.isArray(reply.urls)&&reply.urls.length===0&&Number.isSafeInteger(reply.expected_revision);
+  });
+ }catch{}
  preparationTurns.set(id,restored);return restored;
 }
-function rememberTurn(id:string,turn:PreparationTurn){
- const turns=turnsFor(id);if(!turns.some(item=>item.waitId===turn.waitId))turns.push(turn);
+function savePreparationTurns(id:string,turns:PreparationTurn[]){
+ preparationTurns.set(id,turns);
  try{sessionStorage.setItem('inquiry-preparation-'+id,JSON.stringify(turns));}catch{}
+}
+function rememberTurn(id:string,turn:PreparationTurn){
+ const turns=turnsFor(id);
+ const index=turns.findIndex(item=>item.waitId===turn.waitId);
+ if(index<0)turns.push(turn);else turns[index]=turn;
+ savePreparationTurns(id,turns);
+}
+async function sendPreparationTurn(id:string,turn:PreparationTurn,gen:number){
+ const reply=turn.reply;
+ if(!reply||preparationSending.has(id))return;
+ preparationSending.add(id);
+ try{
+  await api(`/api/research/${encodeURIComponent(id)}/sources`,reply);
+  const {reply:_,...accepted}=turn;
+  rememberTurn(id,accepted);
+  preparationDrafts.delete(turn.waitId);
+  preparationRetryAt.delete(id);
+  preparationErrors.delete(id);
+ }catch(err){
+  const status=(err as {status?:number}|null)?.status;
+  if(status!==undefined&&status>=400&&status<500&&status!==401&&status!==408&&status!==429){
+   savePreparationTurns(id,turnsFor(id).filter(item=>item.waitId!==turn.waitId));
+   preparationDrafts.set(turn.waitId,{text:turn.answer,correction:!!turn.correction,key:crypto.randomUUID()});
+   preparationRetryAt.delete(id);
+   preparationErrors.set(id,errorText(err)+' 输入已保留。');
+  }else{
+   preparationRetryAt.set(id,Date.now()+4000);
+  }
+ }finally{preparationSending.delete(id);}
+ if(gen===generation)await loadPreparation(id,true);
 }
 const approvalKeys=new Map<string,{waitId:string;revision:number;key:string}>();
 const outputNames:Record<string,string>={alignment:'目标依据',plan:'研究范围',article:'最终报告',draft:'初稿',analysis:'综合分析',analysis_initial:'首轮分析与缺口',corpus1:'第一轮证据',corpus2:'补查证据',review:'独立评价',archive1:'来源存档',archive2:'补查来源存档'};
@@ -366,25 +409,34 @@ function prepareQuestion(main:HTMLElement,id:string,view:View,wait:GoalWait){
  renderMode();
  const actions=element('div','intent-actions');if(prompt)actions.append(correction);actions.append(send);
  form.append(choices,label,input,errors,actions);main.append(form);
+ const busy=()=>turnsFor(id).some(turn=>turn.reply);
+ const controls=form.querySelectorAll<HTMLButtonElement|HTMLTextAreaElement>('button,textarea');
+ if(busy())for(const control of controls)control.disabled=true;
  form.addEventListener('submit',async event=>{
   event.preventDefault();errors.replaceChildren();
+  if(busy())return;
   if(!pending.text.trim()){notice(errors,'请先填写回答。');return;}
-  const controls=form.querySelectorAll<HTMLButtonElement|HTMLTextAreaElement>('button,textarea');
+  const gen=generation;
+  const turn:PreparationTurn={waitId:wait.wait_id,question:prompt?.question||wait.reason,answer:pending.text,
+   understanding:prompt?.understanding,correction:pending.correction,
+   reply:{clarification:pending.correction?correctionPrefix+pending.text:pending.text,urls:[],wait_id:wait.wait_id,nonce:wait.nonce,
+    request_key:pending.key,expected_revision:view.snapshot.revision}};
+  preparationErrors.delete(id);
+  rememberTurn(id,turn);
   for(const control of controls)control.disabled=true;
-  try{
-   const clarification=pending.correction?correctionPrefix+pending.text:pending.text;
-   await api(`/api/research/${encodeURIComponent(id)}/sources`,{clarification,urls:[],wait_id:wait.wait_id,nonce:wait.nonce,request_key:pending.key,expected_revision:view.snapshot.revision});
-   rememberTurn(id,{waitId:wait.wait_id,question:prompt?.question||wait.reason,answer:pending.text,understanding:prompt?.understanding,correction:pending.correction});
-   preparationDrafts.delete(wait.wait_id);await loadPreparation(id,true);
-  }catch(err){notice(errors,errorText(err)+' 输入已保留。');}
-  finally{for(const control of controls)control.disabled=false;}
+  notice(errors,'正在核对发送结果。','info');
+  await sendPreparationTurn(id,turn,gen);
  });
+
 }
 function renderPreparation(data:View,id:string){
  const main=shell();main.className='detail-page preparation-page';
  const heading=element('header','research-heading');heading.append(element('p','eyebrow','研究准备'),element('h1','',titleOf(data.snapshot.inputs.question)));
  const original=element('details','question-full');original.append(element('summary','','原始问题及研究范围'),element('p','',data.snapshot.inputs.question),element('p','muted',data.snapshot.inputs.scope));heading.append(original);main.append(heading);
- const turns=turnsFor(id);
+ const recorded=turnsFor(id);
+ const turns=recorded.filter(turn=>!turn.reply);
+ if(recorded.some(turn=>turn.reply))notice(main,'正在核对上一条发送结果。','info');
+ const failure=preparationErrors.get(id);if(failure)notice(main,failure);
  if(turns.length){
   const history=element('details','sources-card preparation-history');history.open=!data.task_list;
   history.append(element('summary','','澄清记录'));
@@ -444,10 +496,19 @@ async function loadPreparation(id:string,force=false){
  const gen=generation;if(timer)clearTimeout(timer);
  try{
   const data=await api<View>(`/api/research/${encodeURIComponent(id)}`);if(gen!==generation)return;
-  if(force||current?.snapshot.revision!==data.snapshot.revision){
+  const turns=turnsFor(id);
+  const pending=turns.find(turn=>turn.reply);
+  const historyKey=JSON.stringify([turns.map(turn=>[turn.waitId,!!turn.reply]),preparationErrors.get(id)]);
+  if(!current||data.snapshot.revision>=current.snapshot.revision&&
+   (force||current.snapshot.revision!==data.snapshot.revision||historyKey!==renderedPreparationHistory)){
+   renderedPreparationHistory=historyKey;
    current=data;const scroll=window.scrollY;renderPreparation(data,id);window.scrollTo(0,scroll);
   }
-  if(!terminal.has(data.snapshot.status)&&data.goal?.nodes.approve?.status!=='succeeded')timer=setTimeout(()=>void loadPreparation(id),1500);
+  if(pending&&!preparationSending.has(id)&&Date.now()>=(preparationRetryAt.get(id)??0)){
+   void sendPreparationTurn(id,pending,gen);
+  }
+  if(pending||!terminal.has(data.snapshot.status)&&data.goal?.nodes.approve?.status!=='succeeded')timer=setTimeout(()=>void loadPreparation(id),1500);
+
  }catch(err){
   if(gen!==generation)return;
   if(!current){const main=shell();main.className='detail-page';main.append(element('h1','','暂时无法读取研究准备'));notice(main,errorText(err));main.append(button('重新读取','primary',()=>void loadPreparation(id,true)));}
