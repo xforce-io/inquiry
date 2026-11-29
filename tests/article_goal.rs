@@ -2071,42 +2071,53 @@ async fn goal_clarification_replay_keeps_original_wait_identity_after_completion
 async fn early_clarification_expires_before_any_research_node_is_created() {
     let fixture = HttpFixture::new(Arc::new(Clarifying)).await;
     let question = "What is ontology?";
-    let receipt = fixture
-        .runtime
-        .goals()
-        .unwrap()
-        .submit(
-            GoalRequest {
-                protocol_version: 1,
-                request_key: "expire-early-clarification".into(),
-                grant_ref: "local-readonly".into(),
-                spec: GoalSpec {
-                    goal: question.into(),
-                    inputs: json!({"question":question,"scope":"fixture","seed_urls":[]}),
-                    profile_ref: orchestration::EARLY_ALIGNED_PROFILE.into(),
-                    planning: GoalPlanning {
-                        mode: PlanningMode::Workflow,
-                        max_revisions: 2,
-                        max_planning_ms: 2_500,
-                        template_ref: Some(orchestration::ALIGNED_PROFILE.into()),
+    for (profile, template) in [
+        (
+            orchestration::EARLY_ALIGNED_PROFILE,
+            orchestration::ALIGNED_PROFILE,
+        ),
+        (
+            orchestration::PREPARATION_PROFILE,
+            orchestration::PREPARATION_PROFILE,
+        ),
+    ] {
+        let receipt = fixture
+            .runtime
+            .goals()
+            .unwrap()
+            .submit(
+                GoalRequest {
+                    protocol_version: 1,
+                    request_key: format!("expire-clarification-{profile}"),
+                    grant_ref: "local-readonly".into(),
+                    spec: GoalSpec {
+                        goal: question.into(),
+                        inputs: json!({"question":question,"scope":"fixture","seed_urls":[]}),
+                        profile_ref: profile.into(),
+                        planning: GoalPlanning {
+                            mode: PlanningMode::Workflow,
+                            max_revisions: 2,
+                            max_planning_ms: 2_500,
+                            template_ref: Some(template.into()),
+                        },
+                        limits: orchestration::limits(),
+                        parent_goal_id: None,
+                        imports: vec![],
                     },
-                    limits: orchestration::limits(),
-                    parent_goal_id: None,
-                    imports: vec![],
                 },
-            },
-            &Caller::local(),
-        )
-        .await
-        .unwrap();
-    let id = &receipt.goal_id;
-    let waiting = fixture.wait(id, "waiting").await;
-    assert_eq!(waiting["snapshot"]["current_state"], "await_clarification");
-    let expired = fixture.wait(id, "failed").await;
-    assert_eq!(expired["snapshot"]["error"]["code"], "planning_timeout");
-    assert_eq!(expired["goal"]["spec"]["goal"], question);
-    assert!(expired["goal"]["plan_digest"].is_null());
-    assert!(expired["goal"]["nodes"].as_object().unwrap().is_empty());
+                &Caller::local(),
+            )
+            .await
+            .unwrap();
+        let id = &receipt.goal_id;
+        let waiting = fixture.wait(id, "waiting").await;
+        assert_eq!(waiting["snapshot"]["current_state"], "await_clarification");
+        let expired = fixture.wait(id, "failed").await;
+        assert_eq!(expired["snapshot"]["error"]["code"], "planning_timeout");
+        assert_eq!(expired["goal"]["spec"]["goal"], question);
+        assert!(expired["goal"]["plan_digest"].is_null());
+        assert!(expired["goal"]["nodes"].as_object().unwrap().is_empty());
+    }
     fixture.runtime.shutdown().await.unwrap();
 }
 
