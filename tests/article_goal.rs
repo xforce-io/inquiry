@@ -1494,13 +1494,21 @@ impl Executor for Clarifying {
         tools: Arc<dyn ToolBridge>,
         cancel: CancellationToken,
     ) -> ExecutionOutcome {
+        let clarify_twice = inv.inputs["question"]
+            .as_str()
+            .is_some_and(|q| q.contains("澄清两轮"))
+            && inv.signal_facts.len() < 2;
         if matches!(
             tools.goal_context().unwrap().role,
             GoalRunRole::Planner { .. }
-        ) && inv.signal_facts.is_empty()
+        ) && (inv.signal_facts.is_empty() || clarify_twice)
         {
             let value = if inv.entry.executor == "article.early-planner" {
-                json!({"kind":"clarify","question":"Which domain?","choices":["Philosophy","Knowledge engineering"],"impact":"The choice determines the subject."})
+                if inv.signal_facts.is_empty() {
+                    json!({"kind":"clarify","question":"Which domain?","choices":["Philosophy","Knowledge engineering"],"impact":"The choice determines the subject."})
+                } else {
+                    json!({"kind":"clarify","question":"Who will use the report?","choices":["Beginners","Researchers"],"impact":"The audience determines depth."})
+                }
             } else {
                 json!({"protocol_version":1,"kind":"needs_input","input_schema_ref":"article-clarification","reason":"Which object is intended?"})
             };
@@ -1683,6 +1691,101 @@ async fn goal_aligned_http_binds_the_final_evaluation_to_the_locked_goal_and_fin
             .any(|r| r["id"] == "goal_alignment")
     );
     app.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn confirmed_preparation_gates_all_research_and_reuses_the_exact_plan() {
+    let fixture = HttpFixture::new(Arc::new(Agent {
+        final_verdict: "pass",
+    }))
+    .await;
+    let original = "Explain ontology in philosophy for beginners";
+    let (code, result) = fixture
+        .request(
+            "POST",
+            "/api/research",
+            Some(json!({
+                "question":original,"request_key":"prepare-clear","prepare":true
+            })),
+        )
+        .await;
+    assert_eq!(code, 200, "{result}");
+    let id = result["id"].as_str().unwrap();
+    let pending = fixture.wait(id, "waiting").await;
+    assert_eq!(pending["snapshot"]["current_state"], "await_approval");
+    assert_eq!(pending["goal"]["spec"]["goal"], original);
+    let plan: LockedPlan = serde_json::from_value(pending["task_list"].clone()).unwrap();
+    let wait = &pending["goal"]["waiting"][0];
+    assert_eq!(wait["node_id"], orchestration::APPROVAL_NODE);
+    for (node, spec) in &plan.proposal.nodes {
+        if node != "align" && node != orchestration::APPROVAL_NODE {
+            assert!(
+                spec.depends_on
+                    .iter()
+                    .any(|dep| dep == orchestration::APPROVAL_NODE),
+                "{node}"
+            );
+            assert_eq!(pending["goal"]["nodes"][node]["status"], "pending");
+        }
+    }
+    let mut input = json!({"plan_digest":plan.plan_digest,"wait_id":wait["wait_id"],"nonce":wait["nonce"],"request_key":"approval-once","expected_revision":pending["snapshot"]["revision"]});
+    let path = format!("/api/research/{id}/approve");
+    let mut wrong = input.clone();
+    wrong["plan_digest"] = json!("0".repeat(64));
+    assert_eq!(fixture.request("POST", &path, Some(wrong)).await.0, 409);
+    let mut old = input.clone();
+    old["expected_revision"] = json!(0);
+    old["request_key"] = json!("stale-approval");
+    assert_eq!(fixture.request("POST", &path, Some(old)).await.0, 409);
+    let again = fixture.wait(id, "waiting").await;
+    assert_eq!(again["task_list"], pending["task_list"]);
+    assert_eq!(again["goal"]["nodes"]["scope"]["status"], "pending");
+    input["expected_revision"] = again["snapshot"]["revision"].clone();
+    let (code, receipt) = fixture.request("POST", &path, Some(input.clone())).await;
+    assert_eq!(code, 200, "{receipt}");
+    let finished = fixture.wait(id, "completed").await;
+    let (code, replay) = fixture.request("POST", &path, Some(input)).await;
+    assert_eq!(code, 200, "{replay}");
+    assert_eq!(receipt, replay);
+    assert_eq!(finished["task_list"], pending["task_list"]);
+    assert_eq!(finished["goal"]["nodes"]["approve"]["status"], "succeeded");
+    fixture.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn preparation_accepts_two_clarifications_before_it_can_be_approved() {
+    let fixture = HttpFixture::new(Arc::new(Clarifying)).await;
+    let question = "澄清两轮的研究问题";
+    let (code, created) = fixture
+        .request(
+            "POST",
+            "/api/research",
+            Some(json!({
+                "question":question,"request_key":"prepare-two-rounds","prepare":true
+            })),
+        )
+        .await;
+    assert_eq!(code, 200, "{created}");
+    let id = created["id"].as_str().unwrap();
+    for (i, answer) in ["Philosophy", "Beginners"].into_iter().enumerate() {
+        let view = fixture.wait(id, "waiting").await;
+        assert_eq!(view["snapshot"]["current_state"], "await_clarification");
+        assert!(view["task_list"].is_null());
+        assert!(view["goal"]["nodes"].as_object().unwrap().is_empty());
+        let wait = &view["goal"]["waiting"][0];
+        assert!(wait["node_id"].is_null());
+        let answer = json!({"clarification":answer,"urls":[],"wait_id":wait["wait_id"],"nonce":wait["nonce"],"request_key":format!("reply-{i}"),"expected_revision":view["snapshot"]["revision"]});
+        let (code, receipt) = fixture
+            .request("POST", &format!("/api/research/{id}/sources"), Some(answer))
+            .await;
+        assert_eq!(code, 200, "{receipt}");
+    }
+    let review = fixture.wait(id, "waiting").await;
+    assert_eq!(review["snapshot"]["current_state"], "await_approval");
+    assert_eq!(review["goal"]["spec"]["goal"], question);
+    assert_eq!(review["goal"]["nodes"]["scope"]["status"], "pending");
+    assert!(review["task_list"]["plan_digest"].is_string());
+    fixture.runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -2332,7 +2435,9 @@ async fn browser_goal_host() {
         definition_digest: String::new(),
         port,
         session: uuid::Uuid::new_v4().to_string(),
-        web_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("web/dist"),
+        web_dir: std::env::var_os("INQUIRY_GOAL_TEST_WEB")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("web/dist")),
         search_provider: "duckduckgo-html",
         goal_limits: inquiry::orchestration::limits(),
     });

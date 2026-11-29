@@ -22,11 +22,13 @@ type Alignment={
   constraints:string[];assumptions:string[];unknowns:{missing:string;impact:string}[];
   requirements:{id:string;result:string;completion:string;origins:{kind:string;basis?:string}[]}[];
  };
- coverage:{selection_reason:string;requirements:{requirement_id:string;work_nodes:string[]}[]};
+ coverage:{selection_reason:string;requirements:{requirement_id:string;work_nodes:string[];output:string;check:string}[]};
 };
 type Evaluation={phase:string;verdict:string;subject:{targets?:Record<string,{artifact_id:string;sha256:string}>};evaluation:{verdict:string;results:{id:string;verdict:string;message:string}[]}};
-type Goal={status:string;outcome:string|null;spec:{parent_goal_id?:string;profile_ref?:string};nodes:Record<string,{status:string}>;evaluations?:{check_id:string;status:string;error?:{message:string}|null}[];waiting:{wait_id:string;nonce:string;reason:string;consumed:boolean}[];stop?:{stop_unknown_runs?:readonly string[]}};
-type View={snapshot:Snapshot;outputs:Output[];engine?:string;read_only?:boolean;goal?:Goal;evaluations?:Evaluation[]};
+type GoalWait={wait_id:string;nonce:string;reason:string;consumed:boolean;node_id?:string|null};
+type Checklist={plan_digest:string;proposal:{nodes:Record<string,{depends_on:string[]}>;outputs:Record<string,{node_id:string}>;checks:Record<string,{phase:string;targets:string[]}>}};
+type Goal={status:string;outcome:string|null;spec:{parent_goal_id?:string;profile_ref?:string};nodes:Record<string,{status:string}>;evaluations?:{check_id:string;status:string;error?:{message:string}|null}[];waiting:GoalWait[];stop?:{stop_unknown_runs?:readonly string[]}};
+type View={snapshot:Snapshot;outputs:Output[];engine?:string;read_only?:boolean;goal?:Goal;evaluations?:Evaluation[];task_list?:Checklist|null};
 type Saved={artifact:Ref;value:{fact:Fact;paragraphs:string[]}|null;text:string|null};
 const app=document.querySelector<HTMLDivElement>('#app')!;
 const drawer=document.querySelector<HTMLDivElement>('#drawer-root')!;
@@ -60,7 +62,7 @@ function errorText(error:unknown){
  if(error instanceof Error){const code=(error as Error&{code?:string}).code;const messages:Record<string,string>={revision_conflict:'研究状态已更新，请刷新核对后再试。',request_conflict:'这次提交与先前请求不一致，请重新确认后再试。',not_found:'没有找到这项研究或资料，请核对地址。',capability_denied:'当前操作不被允许，请刷新核对状态。'};if(code&&messages[code])return messages[code];if(/[\u3400-\u9fff]/.test(error.message))return error.message;}
  return '请求未完成，请核对输入和当前状态后重试。';
 }
-function rootPage(){const main=shell();main.className='create-page';main.innerHTML='<section class="intro"><p class="eyebrow">从问题，到有依据的结论</p><h1>把问题<br><em>研究清楚。</em></h1><p class="intro-copy">先广泛收集，再核对、留存与分析。<br>每一份报告，都能回到它所依据的资料。</p></section><section class="compose-card"><form id="create-form"><label for="question">你想研究什么？</label><textarea id="question" rows="6" maxlength="12000" required placeholder="描述一个需要做决定、比较方案，或深入理解的问题。"></textarea><details id="options"><summary>补充网址与研究范围 <span>可选</span></summary><label for="seed-urls">已有线索 <small>每行一个公开网页，最多20个</small></label><textarea id="seed-urls" rows="3" placeholder="https://…"></textarea><label for="scope">背景、范围与完成标准</label><textarea id="scope" rows="3" maxlength="4000" placeholder="例如：团队背景、关注的时间范围、希望比较哪些选择……"></textarea></details><div class="resource-note"><span class="dot"></span>公开网页 · 两轮资料处理 · 一次修订 · 正在读取运行时限</div><div id="create-error"></div><div class="form-bottom"><p>需要澄清时可以补充，<br>未达标仍保留文章与缺口。</p><button class="primary" type="submit">开始研究 <span aria-hidden="true">↗</span></button></div></form></section><section class="method-preview"><span><b>01</b> 发现与留存</span><span><b>02</b> 整理与分析</span><span><b>03</b> 报告与溯源</span></section>';
+function rootPage(){const main=shell();main.className='create-page';main.innerHTML='<section class="intro"><p class="eyebrow">从问题，到有依据的结论</p><h1>把问题<br><em>研究清楚。</em></h1><p class="intro-copy">先广泛收集，再核对、留存与分析。<br>每一份报告，都能回到它所依据的资料。</p></section><section class="compose-card"><form id="create-form"><label for="question">你想研究什么？</label><textarea id="question" rows="6" maxlength="12000" required placeholder="描述一个需要做决定、比较方案，或深入理解的问题。"></textarea><details id="options"><summary>补充网址与研究范围 <span>可选</span></summary><label for="seed-urls">已有线索 <small>每行一个公开网页，最多20个</small></label><textarea id="seed-urls" rows="3" placeholder="https://…"></textarea><label for="scope">背景、范围与完成标准</label><textarea id="scope" rows="3" maxlength="4000" placeholder="例如：团队背景、关注的时间范围、希望比较哪些选择……"></textarea></details><div class="resource-note"><span class="dot"></span>公开网页 · 两轮资料处理 · 一次修订 · 正在读取运行时限</div><div id="create-error"></div><div class="form-bottom"><p>在本页完成澄清并确认任务清单，再开始执行。</p><button class="primary" type="submit">准备任务清单 <span aria-hidden="true">↗</span></button></div></form></section><section class="method-preview"><span><b>01</b> 发现与留存</span><span><b>02</b> 整理与分析</span><span><b>03</b> 报告与溯源</span></section>';
  void api<{goal_max_wall_ms:number}>('/api/health').then(health=>{
   if(!main.isConnected)return;
   const note=main.querySelector<HTMLElement>('.resource-note')!;
@@ -71,12 +73,13 @@ function rootPage(){const main=shell();main.className='create-page';main.innerHT
  const question=main.querySelector<HTMLTextAreaElement>('#question')!,urls=main.querySelector<HTMLTextAreaElement>('#seed-urls')!,scope=main.querySelector<HTMLTextAreaElement>('#scope')!;question.value=draft.question;urls.value=draft.urls;scope.value=draft.scope;if(draft.urls||draft.scope)main.querySelector<HTMLDetailsElement>('#options')!.open=true;
  for(const input of [question,urls,scope])input.addEventListener('input',()=>{draft={question:question.value,urls:urls.value,scope:scope.value,key:crypto.randomUUID()};});
  if(parentGoalId){const context=notice(main.querySelector<HTMLElement>('.compose-card')!,'正在基于先前研究创建一项新研究。原研究与成果保持可读。','info');context.append(link('查看原研究','/research/'+encodeURIComponent(parentGoalId)));}
- const form=main.querySelector<HTMLFormElement>('#create-form')!;form.addEventListener('submit',async e=>{e.preventDefault();const gen=generation;const submit=form.querySelector<HTMLButtonElement>('button')!;const errors=main.querySelector<HTMLElement>('#create-error')!;errors.replaceChildren();submit.disabled=true;for(const input of [question,urls,scope])input.disabled=true;submit.textContent='正在创建…';try{const result=await api<{id:string}>('/api/research',{question:draft.question,scope:draft.scope,parent_goal_id:parentGoalId,goal_aligned:true,seed_urls:draft.urls.split('\n').map(s=>s.trim()).filter(Boolean),request_key:draft.key});if(gen===generation){draft={question:'',urls:'',scope:'',key:crypto.randomUUID()};parentGoalId=undefined;navigate('/research/'+encodeURIComponent(result.id));}}catch(err){if(gen===generation)notice(errors,errorText(err)+' 内容已保留，可再次提交。');}finally{if(gen===generation){submit.disabled=false;for(const input of [question,urls,scope])input.disabled=false;submit.textContent='开始研究 ↗';}}});
+ const form=main.querySelector<HTMLFormElement>('#create-form')!;form.addEventListener('submit',async e=>{e.preventDefault();const gen=generation;const submit=form.querySelector<HTMLButtonElement>('button')!;const errors=main.querySelector<HTMLElement>('#create-error')!;errors.replaceChildren();submit.disabled=true;for(const input of [question,urls,scope])input.disabled=true;submit.textContent='正在创建…';try{const result=await api<{id:string}>('/api/research',{question:draft.question,scope:draft.scope,parent_goal_id:parentGoalId,prepare:true,seed_urls:draft.urls.split('\n').map(s=>s.trim()).filter(Boolean),request_key:draft.key});if(gen===generation){draft={question:'',urls:'',scope:'',key:crypto.randomUUID()};parentGoalId=undefined;history.replaceState({},'',preparationUrl(result.id));route();}}catch(err){if(gen===generation)notice(errors,errorText(err)+' 内容已保留，可再次提交。');}finally{if(gen===generation){submit.disabled=false;for(const input of [question,urls,scope])input.disabled=false;submit.textContent='准备任务清单 ↗';}}});
 }
 function latest<T>(data:View,slot:string):T|null {const found=data.outputs.filter(o=>o.artifact.slot===slot).reduce<View['outputs'][number]|undefined>((latest,item)=>!latest||item.artifact.visit>latest.artifact.visit?item:latest,undefined);return found?found.value as T:null;}
 function titleOf(question:string){const explicit=question.match(/(?:^|\n)问题[：:]\s*([^\n]+)/);const text=explicit?.[1]||question.split('\n').find(s=>s.trim())||'研究';return text.length>180?text.slice(0,180)+'…':text;}
 function stateText(s:Snapshot){if(s.status==='waiting'&&s.current_state==='await_search')return '搜索服务暂不可用';if(s.status==='completed'&&s.business_outcome==='search_unavailable')return '搜索服务暂不可用 · 阶段成果';if(s.status==='completed')return s.business_outcome==='report_ready'?'报告就绪':'资料不足 · 阶段成果';return ({running:'研究进行中',created:'等待开始',waiting:'等待补充资料',blocked:'研究已阻塞',failed:'研究未完成',cancelling:'正在确认停止',cancelled:'已停止'} as Record<string,string>)[s.status]||'状态待核对';}
 function researchError(error:NonNullable<Snapshot['error']>){
+ if(error.code==='input_timeout')return '等待补充或确认已过期。原问题已保留。';
  if(error.code==='planning_timeout')return '研究规划期限已到，后续研究尚未开始。原问题已保留，可补齐信息后新建研究。';
  const slot=error.path?.match(/^\/outputs\/([^/]+)/)?.[1];
  if(error.code==='artifact_invalid'&&slot){const names:Record<string,string>={plan:'研究计划',candidates:'候选来源',materials:'留存资料',catalogue:'资料整理',analysis:'分析证据',report:'报告'};return `本阶段未提交可接纳的${names[slot]||'成果'}，研究未完成。已有成果仍保留；可调整范围后新建研究。`;}
@@ -226,12 +229,131 @@ function renderAlignment(value:Alignment):HTMLElement{
  list('未决事项与影响',basis.unknowns.map(unknown=>unknown.missing+' · '+unknown.impact));
  return card;
 }
+const preparationUrl=(id:string)=>'/?prepare='+encodeURIComponent(id);
+const executionUrl=(id:string)=>'/research/'+encodeURIComponent(id);
+type PreparationTurn={waitId:string;question:string;answer:string};
+const preparationTurns=new Map<string,PreparationTurn[]>();
+function turnsFor(id:string):PreparationTurn[]{
+ const known=preparationTurns.get(id);if(known)return known;
+ let restored:PreparationTurn[]=[];
+ try{const value=JSON.parse(sessionStorage.getItem('inquiry-preparation-'+id)||'[]');if(Array.isArray(value))restored=value.filter(item=>typeof item?.waitId==='string'&&typeof item?.question==='string'&&typeof item?.answer==='string');}catch{}
+ preparationTurns.set(id,restored);return restored;
+}
+function rememberTurn(id:string,turn:PreparationTurn){
+ const turns=turnsFor(id);if(!turns.some(item=>item.waitId===turn.waitId))turns.push(turn);
+ try{sessionStorage.setItem('inquiry-preparation-'+id,JSON.stringify(turns));}catch{}
+}
+const approvalKeys=new Map<string,{waitId:string;revision:number;key:string}>();
+const outputNames:Record<string,string>={alignment:'目标依据',plan:'研究范围',article:'最终报告',draft:'初稿',analysis:'综合分析',analysis_initial:'首轮分析与缺口',corpus1:'第一轮证据',corpus2:'补查证据',review:'独立评价',archive1:'来源存档',archive2:'补查来源存档'};
+const checkNames:Record<string,string>={goal_alignment:'目标、产物和验证覆盖',goal_alignment_semantics:'原始意图独立核对',integrity:'报告与引用完整性',semantic:'最终稿独立验收'};
+function renderChecklist(plan:Checklist,value:Alignment):HTMLElement{
+ const card=element('section','sources-card preparation-checklist');
+ card.append(element('h2','','任务清单'),element('h3','','Goal'),element('p','',value.basis.purpose||'按下列必需要求完成研究。'));
+ const tasks=element('ol','preparation-steps');
+ for(const id of Object.keys(workNames).filter(key=>key!=='align'&&key in plan.proposal.nodes)){
+  const item=element('li'),outputs=Object.entries(plan.proposal.outputs).filter(([,output])=>output.node_id===id).map(([alias])=>outputNames[alias]||alias);
+  const requirements=value.coverage.requirements.filter(row=>row.work_nodes.includes(id)).map(row=>row.requirement_id);
+  item.append(element('strong','',workNames[id]),element('p','muted',outputs.length?'产物 · '+outputs.join('、'):'产物 · 本步骤结果供后续环节使用'));
+  if(requirements.length)item.append(element('p','muted','验收要求 · '+requirements.join('、')));
+  tasks.append(item);
+ }
+ card.append(element('h3','','执行步骤与产物'),tasks);
+ const checks=element('ul');for(const [id,check] of Object.entries(plan.proposal.checks)){
+  const phase=check.phase==='plan'?'计划校验':'成果验收';
+  checks.append(element('li','',phase+' · '+(checkNames[id]||id)+(check.targets.length?' · '+check.targets.map(alias=>outputNames[alias]||alias).join('、'):'')));
+ }
+ card.append(element('h3','','验证与最终验收'),checks);
+ const alignment=renderAlignment(value);alignment.querySelector('details')!.open=true;
+ card.append(alignment);
+ return card;
+}
+function prepareQuestion(main:HTMLElement,id:string,view:View,wait:GoalWait){
+ const form=element('form','waiting-card preparation-question');
+ form.append(element('h2','','等待你补充'),element('p','clarification-reason',wait.reason));
+ const label=element('label','','你的回答');label.htmlFor='prepare-answer';
+ const input=element('textarea');input.id='prepare-answer';input.rows=3;input.maxLength=4000;input.placeholder='选择一个方向，或用自己的话说明';
+ const pending=clarificationDrafts.get(id)||{text:'',urls:'',key:crypto.randomUUID()};clarificationDrafts.set(id,pending);input.value=pending.text;
+ input.addEventListener('input',()=>{pending.text=input.value;pending.key=crypto.randomUUID();});
+ const errors=element('div');const send=element('button','primary','提交补充');send.type='submit';
+ form.append(label,input,errors,send);main.append(form);
+ form.addEventListener('submit',async event=>{
+  event.preventDefault();errors.replaceChildren();
+  if(!pending.text.trim()){notice(errors,'请填写澄清内容。');return;}
+  send.disabled=true;input.disabled=true;
+  try{
+   await api(`/api/research/${encodeURIComponent(id)}/sources`,{clarification:pending.text,urls:[],wait_id:wait.wait_id,nonce:wait.nonce,request_key:pending.key,expected_revision:view.snapshot.revision});
+   rememberTurn(id,{waitId:wait.wait_id,question:wait.reason,answer:pending.text});
+   clarificationDrafts.delete(id);await loadPreparation(id,true);
+  }catch(err){notice(errors,errorText(err)+' 回答已保留。');}
+  finally{send.disabled=false;input.disabled=false;}
+ });
+}
+function renderPreparation(data:View,id:string){
+ const main=shell();main.className='detail-page preparation-page';
+ const heading=element('header','research-heading');heading.append(element('p','eyebrow','研究准备'),element('h1','',titleOf(data.snapshot.inputs.question)));
+ const original=element('details','question-full');original.append(element('summary','','原始问题及研究范围'),element('p','',data.snapshot.inputs.question),element('p','muted',data.snapshot.inputs.scope));heading.append(original);main.append(heading);
+ const turns=turnsFor(id);
+ if(turns.length){
+  const history=element('section','sources-card preparation-history');history.append(element('h2','','澄清记录'));
+  for(const turn of turns){const row=element('article','quality-item');row.append(element('p','clarification-reason',turn.question),element('p','','你的回答 · '+turn.answer));history.append(row);}
+  main.append(history);
+ }
+ const snapshot=data.snapshot;
+ const indicator=element('section','status-card preparation-status');indicator.setAttribute('role','status');
+ const approval=data.goal?.waiting.find(wait=>!wait.consumed&&wait.node_id==='approve');
+ const question=data.goal?.waiting.find(wait=>!wait.consumed&&!wait.node_id);
+ const alignment=latest<Alignment>(data,'alignment');
+ if(data.goal?.nodes.approve?.status==='succeeded'){
+  indicator.append(element('h2','','任务清单已确认'),link('查看执行详情',executionUrl(id),'primary'));main.append(indicator);return;
+ }
+ if(snapshot.error||terminal.has(snapshot.status)||snapshot.status==='blocked'){
+  indicator.append(element('h2','','准备未完成'),element('p','muted','原问题和已提交的澄清仍可查看。'));
+  if(snapshot.error)notice(indicator,preparationTimeoutLabel(snapshot.current_state,snapshot.error)??researchError(snapshot.error));
+  indicator.append(link('重新准备','/','quiet'));main.append(indicator);return;
+ }
+ if(approval&&data.task_list&&alignment){
+  const plan=data.task_list;
+  main.append(renderChecklist(plan,alignment));
+  const actions=element('section','status-card preparation-actions'),errors=element('div');
+  actions.append(element('p','muted','确认后开始执行这份任务清单。'),errors);
+  const confirm=button('开始执行','primary',()=>{void (async()=>{
+   const gen=generation;confirm.disabled=true;errors.replaceChildren();
+   const revision=snapshot.revision;
+   const old=approvalKeys.get(id);const key=old?.waitId===approval.wait_id&&old.revision===revision?old.key:crypto.randomUUID();
+   approvalKeys.set(id,{waitId:approval.wait_id,revision,key});
+   try{
+    await api(`/api/research/${encodeURIComponent(id)}/approve`,{plan_digest:plan.plan_digest,wait_id:approval.wait_id,nonce:approval.nonce,request_key:key,expected_revision:revision});
+    if(gen===generation)navigate(executionUrl(id));
+   }catch(err){if(gen===generation)notice(errors,errorText(err));}
+   finally{confirm.disabled=false;}
+  })();});
+  actions.append(confirm);main.append(actions);return;
+ }
+ if(question&&snapshot.status==='waiting'){prepareQuestion(main,id,data,question);return;}
+ const checking=snapshot.current_state==='planning';
+ indicator.append(element('h2','',checking?'正在核对任务清单':'正在判断是否需要补充'),element('p','muted','研究将在你确认清单后开始。'));
+ main.append(indicator);
+}
+async function loadPreparation(id:string,force=false){
+ const gen=generation;if(timer)clearTimeout(timer);
+ try{
+  const data=await api<View>(`/api/research/${encodeURIComponent(id)}`);if(gen!==generation)return;
+  if(force||current?.snapshot.revision!==data.snapshot.revision){
+   current=data;const scroll=window.scrollY;renderPreparation(data,id);window.scrollTo(0,scroll);
+  }
+  if(!terminal.has(data.snapshot.status)&&data.goal?.nodes.approve?.status!=='succeeded')timer=setTimeout(()=>void loadPreparation(id),1500);
+ }catch(err){
+  if(gen!==generation)return;
+  if(!current){const main=shell();main.className='detail-page';main.append(element('h1','','暂时无法读取研究准备'));notice(main,errorText(err));main.append(button('重新读取','primary',()=>void loadPreparation(id,true)));}
+  timer=setTimeout(()=>void loadPreparation(id),4000);
+ }
+}
 function goalDetail(data:View,id:string){
  const goal=data.goal!,snapshot=data.snapshot,main=shell();main.className='detail-page';
  main.append(link('← 新研究','/','back-link'));const address=element('p','research-address');address.append(element('span','','研究地址'),element('code','',location.origin+'/research/'+encodeURIComponent(id)));main.append(address);
  const heading=element('section','research-heading');heading.append(element('p','eyebrow','研究问题'),element('h1','',titleOf(snapshot.inputs.question)));
  const original=element('details','question-full');original.append(element('summary','','完整问题与研究范围'),element('pre','',snapshot.inputs.question+'\n\n研究范围：'+snapshot.inputs.scope));heading.append(original);if(goal.spec.parent_goal_id)heading.append(link('查看前次研究','/research/'+encodeURIComponent(goal.spec.parent_goal_id),'back-link'));main.append(heading);
- const early=goal.spec.profile_ref==='inquiry-article@4';
+ const early=goal.spec.profile_ref==='inquiry-article@4'||goal.spec.profile_ref==='inquiry-article@5';
  const status=element('section','status-card '+snapshot.status),row=element('div','status-row');
  const checkFailed=snapshot.status==='failed'&&(snapshot.progress.phase==='goal_checking'||goal.nodes.review?.status==='failed');
  const stopUnknown=(goal.stop?.stop_unknown_runs?.length??0)>0;
@@ -335,11 +457,11 @@ async function requestCancel(id:string){const gen=generation;const saved=cancelK
 
 async function requestResume(id:string){const gen=generation;const saved=resumeKeys.get(id)||{key:crypto.randomUUID(),revision:current?.snapshot.revision??0};resumeKeys.set(id,saved);try{await api(`/api/research/${encodeURIComponent(id)}/resume`,{request_key:saved.key,expected_revision:saved.revision});if(resumeKeys.get(id)===saved)resumeKeys.delete(id);if(gen===generation)await load(id,true);}catch(err){if(gen===generation){if(err instanceof Error&&(err as Error&{code?:string}).code==='revision_conflict')resumeKeys.delete(id);notice(document.querySelector<HTMLElement>('#read-error')!,errorText(err)+' 可刷新后再次请求继续。');}}}
 
-async function load(id:string,force=false){const gen=generation;if(timer)clearTimeout(timer);try{const dataPromise=api<View>('/api/research/'+encodeURIComponent(id));const tracePromise=pullTrace(id,gen);const data=await dataPromise;await tracePromise;if(gen!==generation)return;if(!app.inert&&(!current||force||data.snapshot.revision!==current.snapshot.revision)){const scroll=window.scrollY;current=data;detail(data,id);window.scrollTo(0,scroll);}else document.querySelector('#read-error')?.replaceChildren();syncRun(data.snapshot);if(app.inert||!terminal.has(data.snapshot.status))timer=setTimeout(()=>void load(id),1500);}catch(err){if(gen!==generation)return;if(!current){const main=shell();main.className='detail-page';main.append(link('← 新建研究','/','back-link'),element('h1','','暂时无法读取这项研究'),element('p','muted',errorText(err)),button('重新读取','primary',()=>void load(id,true)));}else{const target=document.querySelector<HTMLElement>('#read-error')!;target.replaceChildren();notice(target,errorText(err)+' 当前仍显示上次已确认的内容。');target.append(button('重试读取','quiet',()=>void load(id,true)));}timer=setTimeout(()=>void load(id),4000);}}
+async function load(id:string,force=false){const gen=generation;if(timer)clearTimeout(timer);try{const dataPromise=api<View>('/api/research/'+encodeURIComponent(id));const tracePromise=pullTrace(id,gen);const data=await dataPromise;await tracePromise;if(gen!==generation)return;if(data.goal?.spec.profile_ref==='inquiry-article@5'&&data.goal.nodes.approve?.status!=='succeeded'){history.replaceState({},'',preparationUrl(id));route();return;}if(!app.inert&&(!current||force||data.snapshot.revision!==current.snapshot.revision)){const scroll=window.scrollY;current=data;detail(data,id);window.scrollTo(0,scroll);}else document.querySelector('#read-error')?.replaceChildren();syncRun(data.snapshot);if(app.inert||!terminal.has(data.snapshot.status))timer=setTimeout(()=>void load(id),1500);}catch(err){if(gen!==generation)return;if(!current){const main=shell();main.className='detail-page';main.append(link('← 新建研究','/','back-link'),element('h1','','暂时无法读取这项研究'),element('p','muted',errorText(err)),button('重新读取','primary',()=>void load(id,true)));}else{const target=document.querySelector<HTMLElement>('#read-error')!;target.replaceChildren();notice(target,errorText(err)+' 当前仍显示上次已确认的内容。');target.append(button('重试读取','quiet',()=>void load(id,true)));}timer=setTimeout(()=>void load(id),4000);}}
 function closeDrawer(){drawerVersion++;drawer.replaceChildren();document.body.classList.remove('drawer-open');app.inert=false;if(focusBeforeDrawer?.isConnected)focusBeforeDrawer.focus();focusBeforeDrawer=null;}
 async function showSource(id:string,artifact:string,citation?:Citation,sourceId=citation?.source_id,selection?:SourceSelection){const gen=generation;const version=++drawerVersion;if(!app.inert)focusBeforeDrawer=document.activeElement as HTMLElement;app.inert=true;drawer.innerHTML='<div class="drawer-backdrop"></div><aside class="source-drawer" role="dialog" aria-modal="true" aria-labelledby="source-heading"><div class="drawer-head"><h2 id="source-heading">保存的来源</h2><button type="button" class="quiet close" aria-label="关闭来源面板">✕</button></div><div class="drawer-content"><p class="muted">正在读取保存版本…</p></div></aside>';document.body.classList.add('drawer-open');if(selection)drawer.querySelector('#source-heading')!.textContent='文档依据';drawer.querySelector('.close')!.addEventListener('click',closeDrawer);drawer.querySelector('.drawer-backdrop')!.addEventListener('click',closeDrawer);(drawer.querySelector('.close') as HTMLButtonElement).focus();const content=drawer.querySelector<HTMLElement>('.drawer-content')!;
  try{const saved=await api<Saved>(`/api/research/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(artifact)}${sourceId?'?source_id='+encodeURIComponent(sourceId):''}`);if(gen!==generation||version!==drawerVersion)return;if((citation&&citation.sha256!==saved.artifact.sha256)||(selection&&selection.sha256!==saved.artifact.sha256))throw new Error('引用与保存版本不一致。');if(!saved.value?.paragraphs)throw new Error('这份资料没有可读取的规范化正文。');if(selection&&(saved.value.fact.source_id!==sourceId||!selection.ranges.every(r=>r.start>=0&&r.end>=r.start&&r.end<saved.value!.paragraphs.length)))throw new Error('资料定位与保存版本不一致。');content.replaceChildren();const f=saved.value.fact;content.append(element('h3','',f.title||'来源内容'),link(f.final_url||f.requested_url,f.final_url||f.requested_url,'source-link'),element('p','muted',`保存于 ${new Date(f.captured_at).toLocaleString('zh-CN')}`));const fingerprint=element('details','fingerprint');fingerprint.append(element('summary','','核对内容版本'),element('code','',saved.artifact.sha256));content.append(fingerprint);if(f.truncated)notice(content,'规范化内容受大小边界限制；当前展示的是已保存节选。','info');const paragraphs=element('div','source-paragraphs');content.append(paragraphs);const draw=(all:boolean)=>{paragraphs.replaceChildren();const selected=citation?.paragraph;const ranges=selection?.ranges??(selected===undefined?[]:[{start:selected,end:selected}]);for(let index=0;index<saved.value!.paragraphs.length;index++){if(!all&&ranges.length&&!ranges.some(r=>index>=r.start-1&&index<=r.end+1))continue;if(!all&&!ranges.length&&index>=12)continue;const p=element('p',ranges.some(r=>index>=r.start&&index<=r.end)?'selected':'');p.append(element('span','paragraph-number',`第${index+1}段`));const text=saved.value!.paragraphs[index];if(index===selected&&citation&&text.includes(citation.quote)){const position=text.indexOf(citation.quote);p.append(document.createTextNode(text.slice(0,position)),element('mark','',citation.quote),document.createTextNode(text.slice(position+citation.quote.length)));}else p.append(document.createTextNode(text));paragraphs.append(p);}if(!all)paragraphs.append(button('查看全部已保存内容','quiet',()=>draw(true)));};draw(false);}
  catch(err){if(gen===generation&&version===drawerVersion){content.replaceChildren();notice(content,errorText(err));content.append(button('重试','quiet',()=>void showSource(id,artifact,citation,sourceId,selection)));}}
 }
-function route(){generation++;if(timer)clearTimeout(timer);current=null;resetRun();closeDrawer();document.documentElement.dataset.build=import.meta.env.VITE_BUILD_SHA||'development';const match=location.pathname.match(/^\/research\/([^/]+)$/);if(match){const main=shell();main.className='detail-page';main.append(element('p','muted loading','正在读取研究…'));void load(decodeURIComponent(match[1]));}else rootPage();}
+function route(){generation++;if(timer)clearTimeout(timer);current=null;resetRun();closeDrawer();document.documentElement.dataset.build=import.meta.env.VITE_BUILD_SHA||'development';const match=location.pathname.match(/^\/research\/([^/]+)$/);if(match){const main=shell();main.className='detail-page';main.append(element('p','muted loading','正在读取研究…'));void load(decodeURIComponent(match[1]));}else{const preparation=new URLSearchParams(location.search).get('prepare');if(preparation){const main=shell();main.className='detail-page';main.append(element('p','muted loading','正在读取研究准备…'));void loadPreparation(preparation);}else rootPage();}}
 window.addEventListener('popstate',route);window.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer();if(e.key==='Tab'&&app.inert){const focusable=[...drawer.querySelectorAll<HTMLElement>('button,a[href],textarea,input')];const first=focusable[0],last=focusable[focusable.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}}});route();

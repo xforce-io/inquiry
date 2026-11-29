@@ -10,6 +10,8 @@ pub const PROFILE: &str = "inquiry-article@2";
 pub const TEMPLATE: &str = "inquiry-article@2";
 pub const ALIGNED_PROFILE: &str = "inquiry-article@3";
 pub const EARLY_ALIGNED_PROFILE: &str = "inquiry-article@4";
+pub const PREPARATION_PROFILE: &str = "inquiry-article@5";
+pub const APPROVAL_NODE: &str = "approve";
 /// Explicit writing time allocation within the existing Goal budget.
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -851,6 +853,7 @@ pub fn registry_with_stage_budgets(
                     receipt.profiles[PROFILE].clone(),
                     receipt.profiles[ALIGNED_PROFILE].clone(),
                     receipt.profiles[EARLY_ALIGNED_PROFILE].clone(),
+                    receipt.profiles[PREPARATION_PROFILE].clone(),
                 ],
                 capabilities: {
                     let mut granted = capabilities.clone();

@@ -328,9 +328,10 @@ pub(super) fn register_profile(
     profile["planner_entry_ref"] = json!("article-planner@3");
     profile["templates"] = json!([ALIGNED_PROFILE]);
     profile["capabilities"] = json!(capabilities);
-    r.register_template(serde_json::from_value(json!({
+    let template = json!({
         "id":"inquiry-article","version":"3","nodes":nodes,"outputs":outputs,"checks":checks
-    }))?)?;
+    });
+    r.register_template(serde_json::from_value(template.clone())?)?;
     r.register_profile(serde_json::from_value(profile.clone())?)?;
     r.register_entry(
         early_planner::ENTRY,
@@ -346,6 +347,49 @@ pub(super) fn register_profile(
     )?;
     profile["version"] = json!("4");
     profile["planner_entry_ref"] = json!(early_planner::ENTRY);
-    r.register_profile(serde_json::from_value(profile)?)?;
+    r.register_profile(serde_json::from_value(profile.clone())?)?;
+    register_preparation(r, profile, template)?;
+    capabilities.push("article-approve@1".into());
     Ok(capabilities)
+}
+
+fn register_preparation(
+    r: &mut OrchestrationRegistry,
+    mut profile: Value,
+    mut template: Value,
+) -> Result<()> {
+    // TaskLoop's input node owns the waiting state and the once-only signal.
+    r.register_schema(
+        "article-plan-approval",
+        br#"{"type":"object","properties":{"plan_digest":{"type":"string","pattern":"^[a-f0-9]{64}$"}},"required":["plan_digest"],"additionalProperties":false}"#,
+    )?;
+    r.register_capability(serde_json::from_value(json!({
+        "protocol_version":1,"id":"article-approve","version":"1","kind":"input",
+        "inputs":{},"outputs":{"value":{"schema_ref":"article-plan-approval"}},
+        "gate":"_tl.schema@1","max_rule_check_ms":2000,
+        "signal_schema_ref":"article-plan-approval","max_wait_ms":540000
+    }))?)?;
+    let nodes = template["nodes"].as_object_mut().expect("typed template");
+    for (id, node) in nodes.iter_mut() {
+        if id != alignment::NODE {
+            node["depends_on"]
+                .as_array_mut()
+                .expect("typed dependencies")
+                .push(json!(APPROVAL_NODE));
+        }
+    }
+    nodes.insert(
+        APPROVAL_NODE.into(),
+        template_node("article-approve", &[alignment::NODE], json!({})),
+    );
+    template["version"] = json!("5");
+    profile["version"] = json!("5");
+    profile["templates"] = json!([PREPARATION_PROFILE]);
+    profile["capabilities"]
+        .as_array_mut()
+        .expect("typed capabilities")
+        .push(json!("article-approve@1"));
+    r.register_template(serde_json::from_value(template)?)?;
+    r.register_profile(serde_json::from_value(profile)?)?;
+    Ok(())
 }

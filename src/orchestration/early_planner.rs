@@ -279,7 +279,7 @@ impl Executor for EarlyPlanner {
             .template
             .nodes
             .keys()
-            .filter(|id| id.as_str() != alignment::NODE)
+            .filter(|id| !matches!(id.as_str(), alignment::NODE | APPROVAL_NODE))
             .collect::<Vec<_>>();
         invocation.stage_input = json!({
             "question": frozen.goal,

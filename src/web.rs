@@ -33,6 +33,7 @@ pub fn router(host: Host) -> Router {
         .route("/research/{id}/trace/export", get(export_trace))
         .route("/research/{id}/budgets", get(budgets))
         .route("/research/{id}/sources", post(sources))
+        .route("/research/{id}/approve", post(approve_plan))
         .route("/research/{id}/cancel", post(cancel))
         .route("/research/{id}/resume", post(resume))
         .route("/research/{id}/artifacts/{artifact}", get(artifact))
@@ -163,6 +164,8 @@ struct Start {
     parent_goal_id: Option<String>,
     #[serde(default)]
     goal_aligned: bool,
+    #[serde(default)]
+    prepare: bool,
 }
 async fn start(State(host): State<Host>, Json(req): Json<Start>) -> ApiResult {
     if req.question.trim().is_empty() {
@@ -183,7 +186,12 @@ async fn start(State(host): State<Host>, Json(req): Json<Start>) -> ApiResult {
         req.scope
     };
     if let Ok(goals) = host.runtime.goals() {
-        let (profile, template) = if req.goal_aligned {
+        let (profile, template) = if req.prepare {
+            (
+                crate::orchestration::PREPARATION_PROFILE,
+                crate::orchestration::PREPARATION_PROFILE,
+            )
+        } else if req.goal_aligned {
             (
                 crate::orchestration::EARLY_ALIGNED_PROFILE,
                 crate::orchestration::ALIGNED_PROFILE,
@@ -224,7 +232,7 @@ async fn start(State(host): State<Host>, Json(req): Json<Start>) -> ApiResult {
         );
         return Ok(Json(json!({"id":receipt.goal_id})));
     }
-    if req.goal_aligned {
+    if req.goal_aligned || req.prepare {
         return Err(Error::new(
             "capability_denied",
             "/goal_aligned",
@@ -320,7 +328,9 @@ async fn research(State(host): State<Host>, Path(id): Path<String>) -> ApiResult
         } else {
             "await_clarification"
         });
-        let early = goal.spec.profile_ref == crate::orchestration::EARLY_ALIGNED_PROFILE;
+        let prepared = goal.spec.profile_ref == crate::orchestration::PREPARATION_PROFILE;
+        let early =
+            prepared || goal.spec.profile_ref == crate::orchestration::EARLY_ALIGNED_PROFILE;
         let stage = match goal.stage {
             taskloop::GoalStage::Planning | taskloop::GoalStage::PlanChecking => {
                 if goal.status == GoalStatus::Waiting {
@@ -332,13 +342,29 @@ async fn research(State(host): State<Host>, Path(id): Path<String>) -> ApiResult
                 }
             }
             taskloop::GoalStage::GoalChecking => "final_evaluation",
+            taskloop::GoalStage::Executing
+                if prepared
+                    && goal.waiting.iter().any(|wait| {
+                        !wait.consumed
+                            && wait.node_id.as_deref() == Some(crate::orchestration::APPROVAL_NODE)
+                    }) =>
+            {
+                "await_approval"
+            }
             taskloop::GoalStage::Executing => active_stage,
         };
         let evaluations = goals.evaluations(&id, &Caller::local()).await?;
         let snapshot = json!({"execution_id":goal.goal_id,"inputs":goal.spec.inputs,"status":status,"current_state":stage,"visit":1,"revision":goal.revision,"business_outcome":goal.outcome,"progress":{"phase":goal.stage},"accepted_artifacts":refs,"error":goal.error});
-        return Ok(Json(
-            json!({"engine":"goal","snapshot":snapshot,"goal":goal,"outputs":outputs,"evaluations":evaluations}),
-        ));
+        let plan = if prepared && goal.plan_digest.is_some() {
+            Some(goals.plan(&id, &Caller::local()).await?)
+        } else {
+            None
+        };
+        let mut view = json!({"engine":"goal","snapshot":snapshot,"goal":goal,"outputs":outputs,"evaluations":evaluations});
+        if prepared {
+            view["task_list"] = serde_json::to_value(plan).map_err(Error::from)?;
+        }
+        return Ok(Json(view));
     }
     let snapshot = host.runtime.get(&id, &Caller::local()).await?;
     let mut outputs = Vec::new();
@@ -358,6 +384,57 @@ async fn research(State(host): State<Host>, Path(id): Path<String>) -> ApiResult
     Ok(Json(
         json!({"snapshot":snapshot,"outputs":outputs,"read_only":host.runtime.goals().is_ok()}),
     ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovePlan {
+    plan_digest: String,
+    wait_id: String,
+    nonce: String,
+    request_key: String,
+    expected_revision: u64,
+}
+
+async fn approve_plan(
+    State(host): State<Host>,
+    Path(id): Path<String>,
+    Json(req): Json<ApprovePlan>,
+) -> ApiResult {
+    let goal = goal_snapshot(&host, &id)
+        .await?
+        .ok_or_else(|| Error::new("not_found", "/research", "没有找到这项研究"))?;
+    if goal.spec.profile_ref != crate::orchestration::PREPARATION_PROFILE
+        || goal.plan_digest.as_deref() != Some(&req.plan_digest)
+        || goal.waiting.iter().any(|wait| {
+            wait.wait_id == req.wait_id
+                && wait.node_id.as_deref() != Some(crate::orchestration::APPROVAL_NODE)
+        })
+    {
+        return Err(Error::new(
+            "revision_conflict",
+            "/plan_digest",
+            "请核对当前任务清单后再确认",
+        )
+        .into());
+    }
+    let receipt = host
+        .runtime
+        .goals()
+        .expect("Goal runtime")
+        .signal(
+            &id,
+            GoalSignalRequest {
+                protocol_version: 1,
+                wait_id: req.wait_id,
+                nonce: req.nonce,
+                payload: json!({"plan_digest":req.plan_digest}),
+                request_key: req.request_key,
+                expected_revision: req.expected_revision,
+            },
+            &Caller::local(),
+        )
+        .await?;
+    Ok(Json(serde_json::to_value(receipt).map_err(Error::from)?))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

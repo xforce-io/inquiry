@@ -108,3 +108,10 @@
 
 .clarification-card .clarification-reason{white-space:pre-line;color:#374a34;font-size:14px;line-height:1.65;overflow-wrap:anywhere}
 .clarification-card+.status-card{margin-top:16px}
+.preparation-page{max-width:1020px}
+.preparation-question .clarification-reason,.preparation-history .clarification-reason{white-space:pre-line;overflow-wrap:anywhere;font-size:14px;color:#374a34;line-height:1.65}
+.preparation-checklist .goal-alignment{margin-top:18px;padding:16px}
+.preparation-steps{padding-left:1.5em}
+.preparation-steps li{padding:8px 0;border-bottom:1px solid #e8eddf}
+.preparation-steps p{margin:4px 0}
+.preparation-actions{margin-top:18px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
