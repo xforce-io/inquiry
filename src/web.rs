@@ -181,7 +181,7 @@ async fn start(State(host): State<Host>, Json(req): Json<Start>) -> ApiResult {
         }
     }
     let scope = if req.scope.trim().is_empty() {
-        "研究公开资料，使用中文，保留限制与未知".to_string()
+        crate::domain::DEFAULT_RESEARCH_SCOPE.to_owned()
     } else {
         req.scope
     };

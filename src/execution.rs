@@ -49,7 +49,7 @@ impl PreparationModel {
         cli: &Path,
         data: &Path,
         native_dirs: [&Path; 2],
-    ) -> Result<(MilkieConfig, String)> {
+    ) -> Result<(MilkieConfig, String, url::Url, String)> {
         let config_dir = absolute_directory(&self.config_dir)?;
         let session_dir = absolute_directory(&self.session_dir)?;
         let overlaps = |lhs: &Path, rhs: &Path| lhs.starts_with(rhs) || rhs.starts_with(lhs);
@@ -96,7 +96,7 @@ impl PreparationModel {
             || conn.fields.transport != "agent-cli"
             || conn.fields.runtime != "pi"
             || source["api"] != "openai-completions"
-            || !url.is_some_and(|url| {
+            || !url.as_ref().is_some_and(|url| {
                 url.scheme() == "http"
                     && url.host_str() == Some("127.0.0.1")
                     && url.port().is_some()
@@ -127,7 +127,14 @@ impl PreparationModel {
         .args([cli.as_os_str()])
         .env("NO_PROXY", "127.0.0.1")
         .env("no_proxy", "127.0.0.1");
-        Ok((config, crate::domain::hash(&[bytes, model_bytes].concat())))
+        let mut endpoint = url.expect("validated local URL");
+        endpoint.set_path("/v1/chat/completions");
+        Ok((
+            config,
+            crate::domain::hash(&[bytes, model_bytes].concat()),
+            endpoint,
+            model.to_owned(),
+        ))
     }
 }
 
@@ -314,7 +321,7 @@ fn codex_launcher_path(data: &Path, binary: &Path, effort: &str) -> Result<(OsSt
 pub struct ExecutionSetup {
     executor: Arc<MilkieExecutor>,
     early_planner: Option<Arc<MilkieExecutor>>,
-    preparation_model: Option<Arc<MilkieExecutor>>,
+    preparation_model: Option<crate::orchestration::RapidPreparation>,
     discovery: Option<Arc<MilkieExecutor>>,
     trace: TraceOptions,
     policy: TracePolicy,
@@ -491,12 +498,18 @@ impl ExecutionSetup {
         // Source settings and generated policy are host facts, never Agent-provided arguments.
         let preparation_digest = preparation
             .as_ref()
-            .map_or_else(Vec::new, |(_, digest)| digest.as_bytes().to_vec());
+            .map_or_else(Vec::new, |(_, digest, _, _)| digest.as_bytes().to_vec());
         let binding = crate::domain::hash(
             &[bytes, native, conn_bytes, launcher, preparation_digest].concat(),
         );
         let preparation_model = preparation
-            .map(|(config, _)| MilkieExecutor::new(config).map(Arc::new))
+            .map(|(config, _, endpoint, model)| {
+                MilkieExecutor::new(config).map(|executor| crate::orchestration::RapidPreparation {
+                    endpoint,
+                    model,
+                    transport: Arc::new(executor),
+                })
+            })
             .transpose()?;
         let discovery = if config.native_search {
             Some(Arc::new(MilkieExecutor::new(
@@ -550,6 +563,11 @@ impl ExecutionSetup {
     pub async fn open(self, root: &Path, data: &Path) -> Result<(Arc<Runtime>, String)> {
         let goal_limits = self.goal_limits();
         let version = format!("inquiry-article@0.4.5:{}", self.binding);
+        let preparation_primary = self
+            .early_planner
+            .as_ref()
+            .unwrap_or(&self.executor)
+            .clone();
         let mut bindings = if let Some(discovery) = self.discovery {
             crate::orchestration::native_bindings(
                 self.executor,
@@ -565,9 +583,11 @@ impl ExecutionSetup {
         if let Some(planner) = self.early_planner.as_ref() {
             crate::orchestration::bind_early_planner(&mut bindings, planner.clone());
         }
-        if let Some(planner) = self.preparation_model.or(self.early_planner) {
-            crate::orchestration::bind_preparation_planner(&mut bindings, planner);
-        }
+        crate::orchestration::bind_preparation_planner(
+            &mut bindings,
+            preparation_primary,
+            self.preparation_model,
+        );
         let grant = bindings
             .grants
             .get_mut("local-readonly")

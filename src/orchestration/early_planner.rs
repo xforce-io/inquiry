@@ -2,7 +2,8 @@
 use super::*;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
+use std::process::Stdio;
+use tokio::{io::AsyncWriteExt, process::Command, sync::Mutex};
 use tokio_util::sync::CancellationToken;
 
 pub(super) const EXECUTOR: &str = "article.early-planner";
@@ -40,7 +41,84 @@ pub(super) const PREPARATION_INSTRUCTION: &str = concat!(
     "清单确认由页面负责。不要提前回答问题或要求用户确认清单。"
 );
 
-pub(super) struct EarlyPlanner(pub Arc<dyn Executor>, pub &'static str);
+pub(super) struct EarlyPlanner(
+    pub Arc<dyn Executor>,
+    pub &'static str,
+    pub Option<RapidPreparation>,
+);
+
+pub(crate) struct RapidPreparation {
+    pub(crate) transport: Arc<dyn Executor>,
+    pub(crate) endpoint: url::Url,
+    pub(crate) model: String,
+}
+
+impl RapidPreparation {
+    async fn needs_first_question(&self, inputs: &Value, cancel: &CancellationToken) -> bool {
+        let mut messages = vec![json!({"role":"system","content":concat!(
+            "只回复可执行或待澄清。可执行：对象和所求明确，已有条件足够开始。例子、写法和可选角度由研究员决定。 ",
+            "待澄清：名字可指多个对象，所求未定，或做决策缺背景。若已写清给谁解释什么、要比较哪些对象或解决哪个具体问题，不追问。 ",
+            "不要解释。"
+        )})];
+        for (question, answer) in [
+            ("理解 Agent", "待澄清"),
+            ("为研发新人讲 OAuth，举两个授权例子", "可执行"),
+            ("介绍一下 Mercury", "待澄清"),
+            ("我们该不该迁移服务器", "待澄清"),
+            ("比较 Git 和 SVN 的分支方式，给开发团队选型", "可执行"),
+            ("什么是光合作用", "可执行"),
+        ] {
+            messages
+                .push(json!({"role":"user","content":json!({"研究请求":question}).to_string()}));
+            messages.push(json!({"role":"assistant","content":answer}));
+        }
+        let scope = inputs["scope"]
+            .as_str()
+            .filter(|scope| *scope != crate::domain::DEFAULT_RESEARCH_SCOPE);
+        messages.push(json!({"role":"user","content":json!({
+            "研究请求":inputs["question"],"范围":scope
+        }).to_string()}));
+        let body = json!({"model":self.model,"messages":messages,"temperature":0,"max_tokens":8,"stream":false}).to_string();
+        let request = async {
+            let mut child = Command::new("curl")
+                .args([
+                    "--disable",
+                    "--silent",
+                    "--fail",
+                    "--noproxy",
+                    "*",
+                    "--max-time",
+                    "4",
+                    "--max-filesize",
+                    "16384",
+                    "--header",
+                    "Content-Type: application/json",
+                    "--data-binary",
+                    "@-",
+                    self.endpoint.as_str(),
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .ok()?;
+            let mut input = child.stdin.take()?;
+            input.write_all(body.as_bytes()).await.ok()?;
+            drop(input);
+            let response = child.wait_with_output().await.ok()?;
+            if !response.status.success() {
+                return None;
+            }
+            let value: Value = serde_json::from_slice(&response.stdout).ok()?;
+            Some(value["choices"][0]["message"]["content"].as_str()?.trim() == "待澄清")
+        };
+        tokio::select! {
+            _ = cancel.cancelled() => false,
+            result = request => result.unwrap_or(false)
+        }
+    }
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -216,6 +294,7 @@ struct PlannerBridge {
     real: Arc<dyn ToolBridge>,
     frozen: FrozenInput,
     preparation_submitted: Mutex<bool>,
+    clarification_only: bool,
 }
 
 impl PlannerBridge {
@@ -235,6 +314,9 @@ impl PlannerBridge {
             }
             args.get_mut("value").ok_or_else(invalid_reply)?.take()
         };
+        if self.clarification_only && proposal["kind"] != "clarify" {
+            return Err(invalid_reply());
+        }
         Ok(json!({"slot":"proposal","value":self.frozen.proposal(proposal)?}))
     }
     async fn submit(
@@ -345,19 +427,44 @@ impl Executor for EarlyPlanner {
         self.0.budget_limits()
     }
     fn identity(&self) -> Value {
-        json!({"adapter":self.1,"transport":self.0.identity()})
+        json!({"adapter":self.1,"transport":self.0.identity(),"rapid_clarification":self.2.as_ref().map(|rapid|rapid.transport.identity())})
     }
     fn internal_observation(&self) -> bool {
         self.0.internal_observation()
     }
     async fn finish_observations(&self) -> Result<()> {
+        if let Some(rapid) = &self.2 {
+            let (standard, fast) = tokio::join!(
+                self.0.finish_observations(),
+                rapid.transport.finish_observations(),
+            );
+            standard?;
+            return fast;
+        }
         self.0.finish_observations().await
     }
     async fn stop_or_confirm(&self, run_id: &str) -> StopState {
+        if let Some(rapid) = &self.2 {
+            let (standard, fast) = tokio::join!(
+                self.0.stop_or_confirm(run_id),
+                rapid.transport.stop_or_confirm(run_id),
+            );
+            return if standard == StopState::Confirmed || fast == StopState::Confirmed {
+                StopState::Confirmed
+            } else {
+                StopState::Unknown
+            };
+        }
         self.0.stop_or_confirm(run_id).await
     }
     async fn cleanup_observation(&self, run_id: &str) -> ObservationCleanup {
-        self.0.cleanup_observation(run_id).await
+        let standard = self.0.cleanup_observation(run_id).await;
+        if standard == ObservationCleanup::NotApplicable
+            && let Some(rapid) = &self.2
+        {
+            return rapid.transport.cleanup_observation(run_id).await;
+        }
+        standard
     }
     async fn execute(
         &self,
@@ -431,13 +538,38 @@ impl Executor for EarlyPlanner {
                 "properties":{"kind":{"enum":["clarify","alignment"]}}
             }),
         );
-        self.0
+        let mut transport = &self.0;
+        let mut clarification_only = false;
+        if let Some(rapid) = &self.2
+            && invocation.signal_facts.is_empty()
+            && matches!(
+                tools.goal_context().map(|context| context.role),
+                Some(GoalRunRole::Planner { attempt: 1 })
+            )
+            && rapid
+                .needs_first_question(&invocation.inputs, &cancel)
+                .await
+        {
+            transport = &rapid.transport;
+            clarification_only = true;
+            invocation.entry.instruction = concat!(
+                "当前问题存在影响研究方向的歧义。本轮只做一次澄清。简洁复述已知意图，问用户能回答的最关键问题。 ",
+                "不要替用户选领域，不要让用户回答研究本身。直接调用 artifact.write，提交 ",
+                "{kind:clarify, understanding, question, impact, choices?}。工具接收后立即结束。"
+            ).into();
+            invocation.stage_input = json!({"question":invocation.stage_input["question"]});
+        }
+        if cancel.is_cancelled() {
+            return ExecutionOutcome::Cancelled;
+        }
+        transport
             .execute_observed(
                 invocation,
                 Arc::new(PlannerBridge {
                     real: tools,
                     frozen,
                     preparation_submitted: Mutex::new(false),
+                    clarification_only,
                 }),
                 cancel,
                 observer,

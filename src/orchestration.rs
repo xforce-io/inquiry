@@ -2,7 +2,7 @@
 use crate::article::{self, alignment};
 mod early_planner;
 mod goal_alignment;
-pub(crate) use early_planner::ClarificationPrompt;
+pub(crate) use early_planner::{ClarificationPrompt, RapidPreparation};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 use taskloop::*;
@@ -60,7 +60,7 @@ pub fn bindings(agent: Arc<dyn Executor>, version: String) -> HostBindings {
         .tool(Arc::new(article::FetchSource))
         .tool(Arc::new(article::ReadSource));
     bind_early_planner(&mut b, planner.clone());
-    bind_preparation_planner(&mut b, planner);
+    bind_preparation_planner(&mut b, planner, None);
     b.grants.insert(
         "local-readonly".into(),
         Grant {
@@ -79,15 +79,24 @@ pub fn bindings(agent: Arc<dyn Executor>, version: String) -> HostBindings {
 pub(crate) fn bind_early_planner(bindings: &mut HostBindings, transport: Arc<dyn Executor>) {
     bindings.executors.insert(
         early_planner::EXECUTOR.into(),
-        Arc::new(early_planner::EarlyPlanner(transport, early_planner::ENTRY)),
+        Arc::new(early_planner::EarlyPlanner(
+            transport,
+            early_planner::ENTRY,
+            None,
+        )),
     );
 }
-pub(crate) fn bind_preparation_planner(bindings: &mut HostBindings, transport: Arc<dyn Executor>) {
+pub(crate) fn bind_preparation_planner(
+    bindings: &mut HostBindings,
+    transport: Arc<dyn Executor>,
+    rapid: Option<RapidPreparation>,
+) {
     bindings.executors.insert(
         early_planner::PREPARATION_EXECUTOR.into(),
         Arc::new(early_planner::EarlyPlanner(
             transport,
             early_planner::PREPARATION_ENTRY,
+            rapid,
         )),
     );
 }
