@@ -6,6 +6,8 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) const EXECUTOR: &str = "article.early-planner";
 pub(super) const ENTRY: &str = "article-planner@4";
+pub(super) const PREPARATION_EXECUTOR: &str = "article.preparation-planner";
+pub(super) const PREPARATION_ENTRY: &str = "article-planner@5";
 
 pub(super) const INSTRUCTION: &str = concat!(
     "First decide if the original question, supplied scope and accepted replies identify the research direction. ",
@@ -41,7 +43,7 @@ const PREPARATION_INSTRUCTION: &str = concat!(
     "the page will ask after the checklist is ready."
 );
 
-pub(super) struct EarlyPlanner(pub Arc<dyn Executor>);
+pub(super) struct EarlyPlanner(pub Arc<dyn Executor>, pub &'static str);
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -299,7 +301,7 @@ impl Executor for EarlyPlanner {
         self.0.budget_limits()
     }
     fn identity(&self) -> Value {
-        json!({"adapter":ENTRY,"transport":self.0.identity()})
+        json!({"adapter":self.1,"transport":self.0.identity()})
     }
     fn internal_observation(&self) -> bool {
         self.0.internal_observation()

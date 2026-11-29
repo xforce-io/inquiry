@@ -358,6 +358,18 @@ fn register_preparation(
     mut profile: Value,
     mut template: Value,
 ) -> Result<()> {
+    r.register_entry(
+        early_planner::PREPARATION_ENTRY,
+        entry(
+            early_planner::PREPARATION_EXECUTOR,
+            early_planner::INSTRUCTION,
+            "article-planner-input",
+            &["artifact.write"],
+            &[("proposal", "_tl.planner-result@1")],
+            false,
+        ),
+        policy("preparation-planner", 180_000, 8),
+    )?;
     // TaskLoop's input node owns the waiting state and the once-only signal.
     r.register_schema(
         "article-plan-approval",
@@ -384,6 +396,7 @@ fn register_preparation(
     );
     template["version"] = json!("5");
     profile["version"] = json!("5");
+    profile["planner_entry_ref"] = json!(early_planner::PREPARATION_ENTRY);
     profile["templates"] = json!([PREPARATION_PROFILE]);
     profile["capabilities"]
         .as_array_mut()

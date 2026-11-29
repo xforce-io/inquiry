@@ -1193,7 +1193,10 @@ impl Executor for Agent {
         let (slot, value) = match role {
             GoalRunRole::Planner { attempt } => {
                 let t = &inv.stage_input["template"];
-                let early = inv.entry.executor == "article.early-planner";
+                let early = matches!(
+                    inv.entry.executor.as_str(),
+                    "article.early-planner" | "article.preparation-planner"
+                );
                 let mut nodes = serde_json::Map::new();
                 if !early {
                     nodes = t["nodes"].as_object().unwrap().iter().map(|(id,n)| (id.clone(),json!({"capability_ref":n["capabilities"][0],"depends_on":n["depends_on"],"inputs":n["inputs"]}))).collect();
@@ -1526,7 +1529,10 @@ impl Executor for Clarifying {
                             "output":"article","check":"semantic"}]}
                 }})
             } else if replies.is_empty() || clarify_twice && replies.len() < 2 {
-                if inv.entry.executor != "article.early-planner" {
+                if !matches!(
+                    inv.entry.executor.as_str(),
+                    "article.early-planner" | "article.preparation-planner"
+                ) {
                     json!({"protocol_version":1,"kind":"needs_input","input_schema_ref":"article-clarification","reason":"Which object is intended?"})
                 } else if replies.is_empty() && !sample {
                     json!({"kind":"clarify","understanding":"The research subject is open.",
@@ -2464,8 +2470,10 @@ impl Executor for BrowserAgent {
         if question.contains("澄清") || question == "什么是本体论" {
             return Clarifying.execute(inv, tools, cancel).await;
         }
-        if inv.entry.executor == "article.early-planner"
-            && question == "给零基础读者解释哲学中的本体论，提供两个哲学例子"
+        if matches!(
+            inv.entry.executor.as_str(),
+            "article.early-planner" | "article.preparation-planner"
+        ) && question == "给零基础读者解释哲学中的本体论，提供两个哲学例子"
         {
             let sample = json!({
                 "kind":"alignment","value":{

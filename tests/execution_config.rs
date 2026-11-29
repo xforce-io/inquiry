@@ -75,6 +75,47 @@ fn configuration_and_session_storage_must_be_separate_from_framework_storage() {
     assert_eq!(f.error().path, "/execution/storage");
 }
 #[test]
+fn preparation_model_requires_a_separate_loopback_provider() {
+    let mut f = ConfigFixture::new();
+    let config = f.root.path().join("preparation-config");
+    let sessions = f.root.path().join("preparation-sessions");
+    let connection = f.root.path().join("preparation-connection.json");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::create_dir(&sessions).unwrap();
+    std::fs::write(
+        &connection,
+        br#"{"contractVersion":1,"fields":{"transport":"agent-cli","runtime":"pi","model":"local/model"}}"#,
+    )
+    .unwrap();
+    f.value["preparation_model"] =
+        json!({"connection_file":connection,"config_dir":config,"session_dir":sessions});
+    let write_provider = |url: &str| {
+        std::fs::write(
+            config.join("models.json"),
+            serde_json::to_vec(&json!({
+                "providers":{"local":{"api":"openai-completions","baseUrl":url,"models":[{"id":"model"}]}}
+            })).unwrap(),
+        )
+        .unwrap()
+    };
+    write_provider("http://127.0.0.1:8080/v1");
+    f.load().unwrap();
+    assert!(!config.join("auth.json").exists());
+    for url in [
+        "https://example.com/v1",
+        "http://127.0.0.1:8080/v1?apikey=CONFIG-SECRET",
+    ] {
+        write_provider(url);
+        let error = f.error();
+        assert_eq!(error.path, "/execution/preparation_model/provider");
+        assert!(!error.to_string().contains("CONFIG-SECRET"));
+    }
+    write_provider("http://127.0.0.1:8080/v1");
+    f.value["preparation_model"]["session_dir"] = f.value["config_dir"].clone();
+    assert_eq!(f.error().path, "/execution/preparation_model/storage");
+}
+
+#[test]
 fn low_or_profile_overridden_effort_is_rejected_without_disclosing_config_content() {
     let f = ConfigFixture::new();
     for native in [

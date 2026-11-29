@@ -14,6 +14,8 @@ TypeScript Web → 薄 Rust Web 宿主 → TaskLoop Rust crate。Inquiry 提供�
 
 未提供`codex_binary`时，`config_dir/config.toml`的 `model_reasoning_effort` 必须等于该连接模型的已登记推理强度：较高档 `high`，较低档 `medium`。所有模式均不选择覆盖profile。显式提供固定Codex绝对文件`codex_binary`且模型为较高档时，应用在自身私有目录生成启动器，仅对子进程强制high，不修改配置文件。较低档的启动器注入 medium。宿主可显式设置`reuse_native_login=true`复用已有登录，此时须提供codex_binary，并令session_dir指向config_dir/sessions既有实际目录；业务/Trace/Milkie存储仍保持独立。原生CLI正常管理该登录及本次会话，应用不复制凭据。原生登录由宿主在该目录准备，应用不复制、不读取或回显`auth.json`。配置通过只说明可装配，登录、CLI版本和模型权限仍由实际执行确认。Codex可执行文件必须在宿主PATH中；不自动替换全局安装。
 
+研究准备可选用本地模型。在执行配置加入 `"preparation_model":{"connection_file":"/绝对路径/connection.json","config_dir":"/绝对路径/pi-config","session_dir":"/绝对路径/pi-sessions"}`。连接使用 Milkie 的 `agent-cli`、`pi` 及 `provider/model`。专用 Pi 配置中的 `models.json` 须为该模型声明 `openai-completions` 与 `http://127.0.0.1:端口/v1`。由宿主提前启动服务、准备专用 Pi 配置和会话目录。该配置只用于准备页的澄清和规划。计划独立校验及确认后的研究仍使用原生研究连接。
+
 ```sh
 npm ci --prefix web
 VITE_BUILD_SHA=$(git rev-parse HEAD) npm run build --prefix web

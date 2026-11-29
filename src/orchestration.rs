@@ -59,7 +59,8 @@ pub fn bindings(agent: Arc<dyn Executor>, version: String) -> HostBindings {
         .tool(search.clone())
         .tool(Arc::new(article::FetchSource))
         .tool(Arc::new(article::ReadSource));
-    bind_early_planner(&mut b, planner);
+    bind_early_planner(&mut b, planner.clone());
+    bind_preparation_planner(&mut b, planner);
     b.grants.insert(
         "local-readonly".into(),
         Grant {
@@ -78,7 +79,16 @@ pub fn bindings(agent: Arc<dyn Executor>, version: String) -> HostBindings {
 pub(crate) fn bind_early_planner(bindings: &mut HostBindings, transport: Arc<dyn Executor>) {
     bindings.executors.insert(
         early_planner::EXECUTOR.into(),
-        Arc::new(early_planner::EarlyPlanner(transport)),
+        Arc::new(early_planner::EarlyPlanner(transport, early_planner::ENTRY)),
+    );
+}
+pub(crate) fn bind_preparation_planner(bindings: &mut HostBindings, transport: Arc<dyn Executor>) {
+    bindings.executors.insert(
+        early_planner::PREPARATION_EXECUTOR.into(),
+        Arc::new(early_planner::EarlyPlanner(
+            transport,
+            early_planner::PREPARATION_ENTRY,
+        )),
     );
 }
 pub fn native_bindings(
