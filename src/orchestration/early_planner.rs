@@ -10,6 +10,8 @@ pub(super) const EXECUTOR: &str = "article.early-planner";
 pub(super) const ENTRY: &str = "article-planner@4";
 pub(super) const PREPARATION_EXECUTOR: &str = "article.preparation-planner";
 pub(super) const PREPARATION_ENTRY: &str = "article-planner@5";
+pub(super) const RAPID_PREPARATION_EXECUTOR: &str = "article.rapid-preparation-planner";
+pub(super) const RAPID_PREPARATION_ENTRY: &str = "article-planner@6";
 
 pub(super) const INSTRUCTION: &str = concat!(
     "First decide if the original question, supplied scope and accepted replies identify the research direction. ",
@@ -48,6 +50,7 @@ pub(super) struct EarlyPlanner(
     pub Option<RapidPreparation>,
 );
 
+#[derive(Clone)]
 pub(crate) struct RapidPreparation {
     pub(crate) transport: Arc<dyn Executor>,
     pub(crate) endpoint: url::Url,
@@ -120,7 +123,20 @@ impl RapidPreparation {
             None => prompt(question, &[]),
         };
         messages.push(json!({"role":"user","content":input}));
-        let body = json!({"model":self.model,"messages":messages,"temperature":0,"max_tokens":8,"stream":false}).to_string();
+        self.complete_messages(messages, 8, 4, cancel)
+            .await
+            .is_some_and(|answer| answer.trim() == "待澄清")
+    }
+
+    pub(super) async fn complete_messages(
+        &self,
+        messages: Vec<Value>,
+        tokens: u32,
+        timeout_seconds: u32,
+        cancel: &CancellationToken,
+    ) -> Option<String> {
+        let timeout = timeout_seconds.to_string();
+        let body = json!({"model":self.model,"messages":messages,"temperature":0,"max_tokens":tokens,"stream":false}).to_string();
         let request = async {
             let mut child = Command::new("curl")
                 .args([
@@ -130,7 +146,7 @@ impl RapidPreparation {
                     "--noproxy",
                     "*",
                     "--max-time",
-                    "4",
+                    &timeout,
                     "--max-filesize",
                     "16384",
                     "--header",
@@ -153,11 +169,15 @@ impl RapidPreparation {
                 return None;
             }
             let value: Value = serde_json::from_slice(&response.stdout).ok()?;
-            Some(value["choices"][0]["message"]["content"].as_str()?.trim() == "待澄清")
+            Some(
+                value["choices"][0]["message"]["content"]
+                    .as_str()?
+                    .to_owned(),
+            )
         };
         tokio::select! {
-            _ = cancel.cancelled() => false,
-            result = request => result.unwrap_or(false)
+            _ = cancel.cancelled() => None,
+            result = request => result,
         }
     }
 }
@@ -221,7 +241,10 @@ impl FrozenInput {
     }
 
     fn proposal(&self, raw: Value) -> Result<PlannerResult> {
-        let reply: Reply = serde_json::from_value(raw)?;
+        self.compile(serde_json::from_value(raw)?)
+    }
+
+    fn compile(&self, reply: Reply) -> Result<PlannerResult> {
         match reply {
             Reply::Clarify {
                 understanding,
@@ -322,7 +345,7 @@ impl FrozenInput {
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum Reply {
+pub(super) enum Reply {
     Clarify {
         #[serde(default)]
         understanding: String,
@@ -629,6 +652,33 @@ impl Executor for EarlyPlanner {
                 "{kind:clarify, understanding, question, impact, choices?}。工具接收后立即结束。"
             ).into();
             invocation.stage_input = json!({"question":invocation.stage_input["question"]});
+        }
+        if let Some(rapid) = &self.2
+            && self.1 == RAPID_PREPARATION_ENTRY
+            && !clarification_only
+            && frozen.planning_feedback["previous_candidate_sha"].is_null()
+            && let Some(reply) = rapid.next_reply(&invocation, &cancel).await
+            && let Ok(value) = frozen.compile(reply)
+            && !cancel.is_cancelled()
+        {
+            match tools
+                .call("artifact.write", json!({"slot":"proposal","value":value}))
+                .await
+            {
+                Ok(_) => {
+                    return ExecutionOutcome::Completed {
+                        usage: json!({"preparation_model":rapid.model,"path":"direct_preparation"}),
+                    };
+                }
+                Err(error) if matches!(error.code.as_str(), "stale_attempt" | "limit_reached") => {
+                    return ExecutionOutcome::Failed {
+                        code: error.code,
+                        message: error.message,
+                    };
+                }
+                Err(error) if error.code == "cancelled" => return ExecutionOutcome::Cancelled,
+                Err(_) => {}
+            }
         }
         if cancel.is_cancelled() {
             return ExecutionOutcome::Cancelled;

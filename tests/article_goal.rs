@@ -1195,7 +1195,9 @@ impl Executor for Agent {
                 let t = &inv.stage_input["template"];
                 let early = matches!(
                     inv.entry.executor.as_str(),
-                    "article.early-planner" | "article.preparation-planner"
+                    "article.early-planner"
+                        | "article.preparation-planner"
+                        | "article.rapid-preparation-planner"
                 );
                 let mut nodes = serde_json::Map::new();
                 if !early {
@@ -1531,7 +1533,9 @@ impl Executor for Clarifying {
             } else if replies.is_empty() || clarify_twice && replies.len() < 2 {
                 if !matches!(
                     inv.entry.executor.as_str(),
-                    "article.early-planner" | "article.preparation-planner"
+                    "article.early-planner"
+                        | "article.preparation-planner"
+                        | "article.rapid-preparation-planner"
                 ) {
                     json!({"protocol_version":1,"kind":"needs_input","input_schema_ref":"article-clarification","reason":"Which object is intended?"})
                 } else if replies.is_empty() && !sample {
@@ -1554,7 +1558,10 @@ impl Executor for Clarifying {
                 .execute(inv, tools, cancel)
                 .await;
             };
-            let args = if inv.entry.executor == "article.preparation-planner" {
+            let args = if matches!(
+                inv.entry.executor.as_str(),
+                "article.preparation-planner" | "article.rapid-preparation-planner"
+            ) {
                 value
             } else {
                 json!({"slot":"proposal","value":value})
@@ -1804,6 +1811,118 @@ async fn confirmed_preparation_gates_all_research_and_reuses_the_exact_plan() {
     assert_eq!(receipt, replay);
     assert_eq!(finished["task_list"], pending["task_list"]);
     assert_eq!(finished["goal"]["nodes"]["approve"]["status"], "succeeded");
+    fixture.runtime.shutdown().await.unwrap();
+}
+
+struct DeferredPreparationCheck(Arc<tokio::sync::Semaphore>);
+
+#[async_trait]
+impl Executor for DeferredPreparationCheck {
+    fn capabilities(&self) -> ExecutorCapabilities {
+        ExecutorCapabilities::MANAGED
+    }
+    fn enforces_json_candidate_limit(&self) -> bool {
+        true
+    }
+    async fn execute(
+        &self,
+        invocation: Invocation,
+        tools: Arc<dyn ToolBridge>,
+        cancel: CancellationToken,
+    ) -> ExecutionOutcome {
+        if matches!(tools.goal_context().unwrap().role, GoalRunRole::PlanCheck { ref check_id, .. } if check_id == "goal_alignment_semantics")
+        {
+            tokio::select! {
+                _ = cancel.cancelled() => return ExecutionOutcome::Cancelled,
+                result = self.0.acquire() => result.unwrap().forget(),
+            }
+            if invocation.stage_input["goal"]
+                .as_str()
+                .unwrap()
+                .starts_with("Reject")
+            {
+                let input: CheckInput = serde_json::from_value(invocation.stage_input).unwrap();
+                tools
+                    .call(
+                        "artifact.write",
+                        json!({"slot":"evaluation","value":evaluation(&input,"fail")}),
+                    )
+                    .await
+                    .unwrap();
+                return ExecutionOutcome::Completed {
+                    usage: json!({"controlled_fixture":true}),
+                };
+            }
+        }
+        Agent {
+            final_verdict: "pass",
+        }
+        .execute(invocation, tools, cancel)
+        .await
+    }
+}
+
+#[tokio::test]
+async fn current_preparation_draft_is_readable_but_cannot_confirm_until_locked() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let fixture = HttpFixture::new(Arc::new(DeferredPreparationCheck(gate.clone()))).await;
+    let (code, created) = fixture.request("POST", "/api/research", Some(json!({
+        "question":"Explain the mechanism and boundaries","request_key":"draft-visibility","prepare":true
+    }))).await;
+    assert_eq!(code, 200, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let url = format!("/api/research/{id}");
+    let view = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let (code, snapshot) = fixture.request("GET", &url, None).await;
+            assert_eq!(code, 200, "{snapshot}");
+            if snapshot["task_list_draft"].is_object() {
+                break snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let draft = &view["task_list_draft"];
+    assert_eq!(view["snapshot"]["current_state"], "planning");
+    assert!(view["task_list"].is_null());
+    assert!(view["goal"]["nodes"].as_object().unwrap().is_empty());
+    assert_eq!(
+        draft["alignment"]["basis"]["purpose"],
+        "Explain the mechanism and boundaries"
+    );
+    let (status, _) = fixture.request("POST", &format!("{url}/approve"), Some(json!({
+        "plan_digest":draft["proposal_digest"],"wait_id":"not-issued","nonce":"not-issued",
+        "request_key":"cannot-confirm-draft","expected_revision":view["snapshot"]["revision"]
+    }))).await;
+    assert_eq!(status, 409);
+    gate.add_permits(1);
+    let locked = fixture.wait(id, "waiting").await;
+    assert!(locked["task_list_draft"].is_null());
+    assert_eq!(locked["task_list"]["plan_digest"], draft["proposal_digest"]);
+    assert_eq!(locked["task_list"]["proposal"], draft["proposal"]);
+    assert_eq!(locked["goal"]["nodes"]["scope"]["status"], "pending");
+
+    gate.add_permits(8);
+    let (code, created) = fixture.request("POST", "/api/research", Some(json!({
+        "question":"Reject the proposed goal alignment","request_key":"reject-preparation-draft","prepare":true
+    }))).await;
+    assert_eq!(code, 200, "{created}");
+    let failed = fixture
+        .wait(created["id"].as_str().unwrap(), "failed")
+        .await;
+    assert!(failed["task_list_draft"].is_null());
+    assert!(failed["task_list"].is_null());
+    assert!(failed["goal"]["nodes"].as_object().unwrap().is_empty());
+    assert!(
+        failed["evaluations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|check| check["check_id"] == "goal_alignment_semantics"
+                && check["verdict"] == "fail")
+    );
     fixture.runtime.shutdown().await.unwrap();
 }
 
@@ -2098,6 +2217,7 @@ async fn early_clarification_expires_before_any_research_node_is_created() {
             orchestration::EARLY_ALIGNED_PROFILE,
             orchestration::ALIGNED_PROFILE,
         ),
+        ("inquiry-article@5", "inquiry-article@5"),
         (
             orchestration::PREPARATION_PROFILE,
             orchestration::PREPARATION_PROFILE,
@@ -2488,7 +2608,9 @@ impl Executor for BrowserAgent {
         }
         if matches!(
             inv.entry.executor.as_str(),
-            "article.early-planner" | "article.preparation-planner"
+            "article.early-planner"
+                | "article.preparation-planner"
+                | "article.rapid-preparation-planner"
         ) && question == "给零基础读者解释哲学中的本体论，提供两个哲学例子"
         {
             let sample = json!({

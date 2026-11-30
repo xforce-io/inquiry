@@ -32,8 +32,10 @@ type Checklist={plan_digest:string;proposal:{
  outputs:Record<string,{node_id:string;port:string}>;
  checks:Record<string,{phase:string;targets:string[];checker_ref:string}>;
 }};
+const isPreparationProfile=(profile?:string)=>profile==='inquiry-article@5'||profile==='inquiry-article@6';
+type ChecklistDraft={proposal:Checklist['proposal'];alignment:Alignment;proposal_digest:string};
 type Goal={status:string;outcome:string|null;spec:{parent_goal_id?:string;profile_ref?:string};nodes:Record<string,{status:string}>;evaluations?:{check_id:string;status:string;error?:{message:string}|null}[];waiting:GoalWait[];stop?:{stop_unknown_runs?:readonly string[]}};
-type View={snapshot:Snapshot;outputs:Output[];engine?:string;read_only?:boolean;goal?:Goal;evaluations?:Evaluation[];task_list?:Checklist|null;clarification_prompts?:Record<string,ClarificationPrompt>};
+type View={snapshot:Snapshot;outputs:Output[];engine?:string;read_only?:boolean;goal?:Goal;evaluations?:Evaluation[];task_list?:Checklist|null;task_list_draft?:ChecklistDraft|null;clarification_prompts?:Record<string,ClarificationPrompt>};
 type Saved={artifact:Ref;value:{fact:Fact;paragraphs:string[]}|null;text:string|null};
 const app=document.querySelector<HTMLDivElement>('#app')!;
 const drawer=document.querySelector<HTMLDivElement>('#drawer-root')!;
@@ -301,9 +303,9 @@ const checkPurpose:Record<string,string>={
  integrity:'核对引用、保存来源版本、论证来源关系和带引用句子的原文一致性。',
  semantic:'独立对照报告和保存的证据，核对每项任务的达标条件，以及问题覆盖、机制、论证、反证和边界。'
 };
-function renderChecklist(plan:Checklist,value:Alignment):HTMLElement{
+function renderChecklist(plan:Pick<Checklist,'proposal'>,value:Alignment,draft=false):HTMLElement{
  const card=element('section','sources-card preparation-checklist');
- card.append(element('h2','','任务清单'));
+ card.append(element('h2','',draft?'任务清单草稿':'任务清单'));
  const {basis,coverage}=value;
  const goal=element('section','checklist-goal');goal.append(element('h3','','Goal 与交付物'));
  if(basis.purpose)goal.append(element('p','goal-purpose',basis.purpose));
@@ -489,9 +491,13 @@ function renderPreparation(data:View,id:string){
  }
  if(question&&snapshot.status==='waiting'){prepareQuestion(main,id,data,question);return;}
  const checking=snapshot.current_state==='planning';
+ const checkingDraft=data.task_list_draft;
+ const rejected=data.evaluations?.some(item=>item.phase==='plan'&&item.verdict!=='pass');
  const updating=turns.length>0;
- indicator.append(element('h2','',checking?'正在核对任务清单':updating?'正在根据你的补充更新理解':'正在理解你的问题'),element('p','muted','研究将在你确认清单后开始。'));
+ const headingText=checking?'正在核对任务清单':rejected?'任务清单未通过核验，正在调整':updating?'正在根据你的补充更新理解':'正在理解你的问题';
+ indicator.append(element('h2','',headingText),element('p','muted',checkingDraft?'你可以先查看草稿。核验通过后才能确认。':'研究将在你确认清单后开始。'));
  main.append(indicator);
+ if(checkingDraft)main.append(renderChecklist(checkingDraft,checkingDraft.alignment,true));
 }
 async function loadPreparation(id:string,force=false){
  const gen=generation;if(timer)clearTimeout(timer);
@@ -508,7 +514,8 @@ async function loadPreparation(id:string,force=false){
   if(pending&&!preparationSending.has(id)&&Date.now()>=(preparationRetryAt.get(id)??0)){
    void sendPreparationTurn(id,pending,gen);
   }
-  if(pending||!terminal.has(data.snapshot.status)&&data.goal?.nodes.approve?.status!=='succeeded')timer=setTimeout(()=>void loadPreparation(id),1500);
+  const pollMs=data.goal?.spec.profile_ref==='inquiry-article@6'&&data.snapshot.status==='running'?450:1500;
+ if(pending||!terminal.has(data.snapshot.status)&&data.goal?.nodes.approve?.status!=='succeeded')timer=setTimeout(()=>void loadPreparation(id),pollMs);
 
  }catch(err){
   if(gen!==generation)return;
@@ -521,7 +528,7 @@ function goalDetail(data:View,id:string){
  main.append(link('← 新研究','/','back-link'));const address=element('p','research-address');address.append(element('span','','研究地址'),element('code','',location.origin+'/research/'+encodeURIComponent(id)));main.append(address);
  const heading=element('section','research-heading');heading.append(element('p','eyebrow','研究问题'),element('h1','',titleOf(snapshot.inputs.question)));
  const original=element('details','question-full');original.append(element('summary','','完整问题与研究范围'),element('pre','',snapshot.inputs.question+'\n\n研究范围：'+snapshot.inputs.scope));heading.append(original);if(goal.spec.parent_goal_id)heading.append(link('查看前次研究','/research/'+encodeURIComponent(goal.spec.parent_goal_id),'back-link'));main.append(heading);
- const early=goal.spec.profile_ref==='inquiry-article@4'||goal.spec.profile_ref==='inquiry-article@5';
+ const early=goal.spec.profile_ref==='inquiry-article@4'||isPreparationProfile(goal.spec.profile_ref);
  const status=element('section','status-card '+snapshot.status),row=element('div','status-row goal-status-row');
  const checkFailed=snapshot.status==='failed'&&(snapshot.progress.phase==='goal_checking'||goal.nodes.review?.status==='failed');
  const stopUnknown=(goal.stop?.stop_unknown_runs?.length??0)>0;
@@ -626,7 +633,7 @@ async function requestCancel(id:string){const gen=generation;const saved=cancelK
 
 async function requestResume(id:string){const gen=generation;const saved=resumeKeys.get(id)||{key:crypto.randomUUID(),revision:current?.snapshot.revision??0};resumeKeys.set(id,saved);try{await api(`/api/research/${encodeURIComponent(id)}/resume`,{request_key:saved.key,expected_revision:saved.revision});if(resumeKeys.get(id)===saved)resumeKeys.delete(id);if(gen===generation)await load(id,true);}catch(err){if(gen===generation){if(err instanceof Error&&(err as Error&{code?:string}).code==='revision_conflict')resumeKeys.delete(id);notice(document.querySelector<HTMLElement>('#read-error')!,errorText(err)+' 可刷新后再次请求继续。');}}}
 
-async function load(id:string,force=false){const gen=generation;if(timer)clearTimeout(timer);try{const dataPromise=api<View>('/api/research/'+encodeURIComponent(id));const tracePromise=pullTrace(id,gen);const data=await dataPromise;await tracePromise;if(gen!==generation)return;if(data.goal?.spec.profile_ref==='inquiry-article@5'&&data.goal.nodes.approve?.status!=='succeeded'){history.replaceState({},'',preparationUrl(id));route();return;}if(!app.inert&&(!current||force||data.snapshot.revision!==current.snapshot.revision)){const scroll=window.scrollY;current=data;detail(data,id);window.scrollTo(0,scroll);}else document.querySelector('#read-error')?.replaceChildren();syncRun(data.snapshot);if(app.inert||!terminal.has(data.snapshot.status))timer=setTimeout(()=>void load(id),1500);}catch(err){if(gen!==generation)return;if(!current){const main=shell();main.className='detail-page';main.append(link('← 新建研究','/','back-link'),element('h1','','暂时无法读取这项研究'),element('p','muted',errorText(err)),button('重新读取','primary',()=>void load(id,true)));}else{const target=document.querySelector<HTMLElement>('#read-error')!;target.replaceChildren();notice(target,errorText(err)+' 当前仍显示上次已确认的内容。');target.append(button('重试读取','quiet',()=>void load(id,true)));}timer=setTimeout(()=>void load(id),4000);}}
+async function load(id:string,force=false){const gen=generation;if(timer)clearTimeout(timer);try{const dataPromise=api<View>('/api/research/'+encodeURIComponent(id));const tracePromise=pullTrace(id,gen);const data=await dataPromise;await tracePromise;if(gen!==generation)return;if(data.goal&&isPreparationProfile(data.goal.spec.profile_ref)&&data.goal.nodes.approve?.status!=='succeeded'){history.replaceState({},'',preparationUrl(id));route();return;}if(!app.inert&&(!current||force||data.snapshot.revision!==current.snapshot.revision)){const scroll=window.scrollY;current=data;detail(data,id);window.scrollTo(0,scroll);}else document.querySelector('#read-error')?.replaceChildren();syncRun(data.snapshot);if(app.inert||!terminal.has(data.snapshot.status))timer=setTimeout(()=>void load(id),1500);}catch(err){if(gen!==generation)return;if(!current){const main=shell();main.className='detail-page';main.append(link('← 新建研究','/','back-link'),element('h1','','暂时无法读取这项研究'),element('p','muted',errorText(err)),button('重新读取','primary',()=>void load(id,true)));}else{const target=document.querySelector<HTMLElement>('#read-error')!;target.replaceChildren();notice(target,errorText(err)+' 当前仍显示上次已确认的内容。');target.append(button('重试读取','quiet',()=>void load(id,true)));}timer=setTimeout(()=>void load(id),4000);}}
 function closeDrawer(){drawerVersion++;drawer.replaceChildren();document.body.classList.remove('drawer-open');app.inert=false;if(focusBeforeDrawer?.isConnected)focusBeforeDrawer.focus();focusBeforeDrawer=null;}
 async function showSource(id:string,artifact:string,citation?:Citation,sourceId=citation?.source_id,selection?:SourceSelection){const gen=generation;const version=++drawerVersion;if(!app.inert)focusBeforeDrawer=document.activeElement as HTMLElement;app.inert=true;drawer.innerHTML='<div class="drawer-backdrop"></div><aside class="source-drawer" role="dialog" aria-modal="true" aria-labelledby="source-heading"><div class="drawer-head"><h2 id="source-heading">保存的来源</h2><button type="button" class="quiet close" aria-label="关闭来源面板">✕</button></div><div class="drawer-content"><p class="muted">正在读取保存版本…</p></div></aside>';document.body.classList.add('drawer-open');if(selection)drawer.querySelector('#source-heading')!.textContent='文档依据';drawer.querySelector('.close')!.addEventListener('click',closeDrawer);drawer.querySelector('.drawer-backdrop')!.addEventListener('click',closeDrawer);(drawer.querySelector('.close') as HTMLButtonElement).focus();const content=drawer.querySelector<HTMLElement>('.drawer-content')!;
  try{const saved=await api<Saved>(`/api/research/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(artifact)}${sourceId?'?source_id='+encodeURIComponent(sourceId):''}`);if(gen!==generation||version!==drawerVersion)return;if((citation&&citation.sha256!==saved.artifact.sha256)||(selection&&selection.sha256!==saved.artifact.sha256))throw new Error('引用与保存版本不一致。');if(!saved.value?.paragraphs)throw new Error('这份资料没有可读取的规范化正文。');if(selection&&(saved.value.fact.source_id!==sourceId||!selection.ranges.every(r=>r.start>=0&&r.end>=r.start&&r.end<saved.value!.paragraphs.length)))throw new Error('资料定位与保存版本不一致。');content.replaceChildren();const f=saved.value.fact;content.append(element('h3','',f.title||'来源内容'),link(f.final_url||f.requested_url,f.final_url||f.requested_url,'source-link'),element('p','muted',`保存于 ${new Date(f.captured_at).toLocaleString('zh-CN')}`));const fingerprint=element('details','fingerprint');fingerprint.append(element('summary','','核对内容版本'),element('code','',saved.artifact.sha256));content.append(fingerprint);if(f.truncated)notice(content,'规范化内容受大小边界限制；当前展示的是已保存节选。','info');const paragraphs=element('div','source-paragraphs');content.append(paragraphs);const draw=(all:boolean)=>{paragraphs.replaceChildren();const selected=citation?.paragraph;const ranges=selection?.ranges??(selected===undefined?[]:[{start:selected,end:selected}]);for(let index=0;index<saved.value!.paragraphs.length;index++){if(!all&&ranges.length&&!ranges.some(r=>index>=r.start-1&&index<=r.end+1))continue;if(!all&&!ranges.length&&index>=12)continue;const p=element('p',ranges.some(r=>index>=r.start&&index<=r.end)?'selected':'');p.append(element('span','paragraph-number',`第${index+1}段`));const text=saved.value!.paragraphs[index];if(index===selected&&citation&&text.includes(citation.quote)){const position=text.indexOf(citation.quote);p.append(document.createTextNode(text.slice(0,position)),element('mark','',citation.quote),document.createTextNode(text.slice(position+citation.quote.length)));}else p.append(document.createTextNode(text));paragraphs.append(p);}if(!all)paragraphs.append(button('查看全部已保存内容','quiet',()=>draw(true)));};draw(false);}

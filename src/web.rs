@@ -328,7 +328,7 @@ async fn research(State(host): State<Host>, Path(id): Path<String>) -> ApiResult
         } else {
             "await_clarification"
         });
-        let prepared = goal.spec.profile_ref == crate::orchestration::PREPARATION_PROFILE;
+        let prepared = crate::orchestration::is_preparation_profile(&goal.spec.profile_ref);
         let early =
             prepared || goal.spec.profile_ref == crate::orchestration::EARLY_ALIGNED_PROFILE;
         let stage = match goal.stage {
@@ -362,6 +362,10 @@ async fn research(State(host): State<Host>, Path(id): Path<String>) -> ApiResult
         };
         let mut view = json!({"engine":"goal","snapshot":snapshot,"goal":goal,"outputs":outputs,"evaluations":evaluations});
         if prepared {
+            if goal.spec.profile_ref == crate::orchestration::PREPARATION_PROFILE {
+                view["task_list_draft"] =
+                    task_list_draft(&goals, &goal).await?.unwrap_or(Value::Null);
+            }
             let clarifications = goal
                 .waiting
                 .iter()
@@ -396,6 +400,53 @@ async fn research(State(host): State<Host>, Path(id): Path<String>) -> ApiResult
         json!({"snapshot":snapshot,"outputs":outputs,"read_only":host.runtime.goals().is_ok()}),
     ))
 }
+// The check's digest binds the raw Planner candidate to the currently validated proposal.
+async fn task_list_draft(goals: &Goals, goal: &GoalSnapshot) -> Result<Option<Value>> {
+    if goal.stage != GoalStage::PlanChecking || goal.status != GoalStatus::Running {
+        return Ok(None);
+    }
+    let latest_planner = goal
+        .runs
+        .values()
+        .filter_map(|run| match run.role {
+            GoalRunRole::Planner { attempt } => Some((attempt, &run.run_id)),
+            _ => None,
+        })
+        .max_by_key(|(attempt, _)| *attempt);
+    let Some((_, run_id)) = latest_planner else {
+        return Ok(None);
+    };
+    for candidate in &goal.artifacts {
+        if candidate.producer_kind != "planner_candidate"
+            || candidate.producer_run_id.as_ref() != Some(run_id)
+            || candidate.artifact.slot != "proposal"
+        {
+            continue;
+        }
+        let raw = goals
+            .read_artifact(&candidate.artifact.id, &Caller::local())
+            .await?;
+        let PlannerResult::Proposal { proposal, .. } =
+            serde_json::from_value(parse_unique(&raw.bytes)?)?
+        else {
+            continue;
+        };
+        let digest = crate::domain::hash(&serde_json::to_vec(&proposal)?);
+        if goal.runs.values().any(|run| {
+            matches!(
+                &run.role,
+                GoalRunRole::PlanCheck { proposal_digest, .. } if *proposal_digest == digest
+            )
+        }) {
+            let alignment = crate::article::alignment::Alignment::from_proposal(&proposal)?;
+            return Ok(Some(
+                json!({"proposal":proposal,"alignment":alignment,"proposal_digest":digest}),
+            ));
+        }
+    }
+    Ok(None)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApprovePlan {
@@ -414,7 +465,7 @@ async fn approve_plan(
     let goal = goal_snapshot(&host, &id)
         .await?
         .ok_or_else(|| Error::new("not_found", "/research", "没有找到这项研究"))?;
-    if goal.spec.profile_ref != crate::orchestration::PREPARATION_PROFILE
+    if !crate::orchestration::is_preparation_profile(&goal.spec.profile_ref)
         || goal.plan_digest.as_deref() != Some(&req.plan_digest)
         || goal.waiting.iter().any(|wait| {
             wait.wait_id == req.wait_id

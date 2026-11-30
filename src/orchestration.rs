@@ -2,6 +2,7 @@
 use crate::article::{self, alignment};
 mod early_planner;
 mod goal_alignment;
+mod rapid_preparation;
 pub(crate) use early_planner::{ClarificationPrompt, RapidPreparation};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
@@ -11,7 +12,11 @@ pub const PROFILE: &str = "inquiry-article@2";
 pub const TEMPLATE: &str = "inquiry-article@2";
 pub const ALIGNED_PROFILE: &str = "inquiry-article@3";
 pub const EARLY_ALIGNED_PROFILE: &str = "inquiry-article@4";
-pub const PREPARATION_PROFILE: &str = "inquiry-article@5";
+const LEGACY_PREPARATION_PROFILE: &str = "inquiry-article@5";
+pub const PREPARATION_PROFILE: &str = "inquiry-article@6";
+pub(crate) fn is_preparation_profile(profile: &str) -> bool {
+    matches!(profile, PREPARATION_PROFILE | LEGACY_PREPARATION_PROFILE)
+}
 pub const APPROVAL_NODE: &str = "approve";
 /// Explicit writing time allocation within the existing Goal budget.
 #[derive(Clone, Copy, serde::Deserialize)]
@@ -94,10 +99,26 @@ pub(crate) fn bind_preparation_planner(
     bindings.executors.insert(
         early_planner::PREPARATION_EXECUTOR.into(),
         Arc::new(early_planner::EarlyPlanner(
-            transport,
+            transport.clone(),
             early_planner::PREPARATION_ENTRY,
-            rapid,
+            rapid.clone(),
         )),
+    );
+    bindings.executors.insert(
+        early_planner::RAPID_PREPARATION_EXECUTOR.into(),
+        Arc::new(early_planner::EarlyPlanner(
+            transport,
+            early_planner::RAPID_PREPARATION_ENTRY,
+            rapid.clone(),
+        )),
+    );
+    let independent = bindings.executors["article.agent"].clone();
+    bindings.executors.insert(
+        rapid_preparation::CHECK_EXECUTOR.into(),
+        match rapid {
+            Some(rapid) => Arc::new(rapid_preparation::PlanCheck { rapid, independent }),
+            None => independent,
+        },
     );
 }
 pub fn native_bindings(
