@@ -1,5 +1,14 @@
 export type CheckResult = { id: string; verdict: string };
 
+export function preparationTimeoutLabel(
+  stage: string,
+  error: { code: string; path?: string; message: string },
+): string | undefined {
+  if (error.code !== 'limit_reached' || error.path !== '/executor' || error.message !== 'execution deadline exceeded') return;
+  if (stage === 'clarifying') return '判断是否需要补充时超时。原问题已保留，研究尚未开始。';
+  if (stage === 'planning') return '研究计划校验超时。原问题已保留，研究尚未开始。';
+}
+
 /** Run completion is a Goal status. It is not the final-article verdict. */
 export function runStatusLabel(status: string, checkFailed: boolean, stopUnknown = false): string {
   const labels: Record<string, string> = {

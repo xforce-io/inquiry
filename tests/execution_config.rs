@@ -75,6 +75,47 @@ fn configuration_and_session_storage_must_be_separate_from_framework_storage() {
     assert_eq!(f.error().path, "/execution/storage");
 }
 #[test]
+fn preparation_model_requires_a_separate_loopback_provider() {
+    let mut f = ConfigFixture::new();
+    let config = f.root.path().join("preparation-config");
+    let sessions = f.root.path().join("preparation-sessions");
+    let connection = f.root.path().join("preparation-connection.json");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::create_dir(&sessions).unwrap();
+    std::fs::write(
+        &connection,
+        br#"{"contractVersion":1,"fields":{"transport":"agent-cli","runtime":"pi","model":"local/model"}}"#,
+    )
+    .unwrap();
+    f.value["preparation_model"] =
+        json!({"connection_file":connection,"config_dir":config,"session_dir":sessions});
+    let write_provider = |url: &str| {
+        std::fs::write(
+            config.join("models.json"),
+            serde_json::to_vec(&json!({
+                "providers":{"local":{"api":"openai-completions","baseUrl":url,"models":[{"id":"model"}]}}
+            })).unwrap(),
+        )
+        .unwrap()
+    };
+    write_provider("http://127.0.0.1:8080/v1");
+    f.load().unwrap();
+    assert!(!config.join("auth.json").exists());
+    for url in [
+        "https://example.com/v1",
+        "http://127.0.0.1:8080/v1?apikey=CONFIG-SECRET",
+    ] {
+        write_provider(url);
+        let error = f.error();
+        assert_eq!(error.path, "/execution/preparation_model/provider");
+        assert!(!error.to_string().contains("CONFIG-SECRET"));
+    }
+    write_provider("http://127.0.0.1:8080/v1");
+    f.value["preparation_model"]["session_dir"] = f.value["config_dir"].clone();
+    assert_eq!(f.error().path, "/execution/preparation_model/storage");
+}
+
+#[test]
 fn low_or_profile_overridden_effort_is_rejected_without_disclosing_config_content() {
     let f = ConfigFixture::new();
     for native in [
@@ -162,34 +203,43 @@ fn explicit_native_binary_enforces_high_without_mutating_shared_configuration() 
     let before = b"model_reasoning_effort='medium'\n";
     std::fs::write(&config, before).unwrap();
     f.load().unwrap();
-    let launcher = std::fs::read_dir(f.root.path().join("data"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|p| {
-            p.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("codex-launcher-")
-        })
-        .unwrap()
-        .join("codex");
-    let output = std::process::Command::new(&launcher)
-        .arg("--version")
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert_eq!(
-        String::from_utf8(output.stdout)
+    let mut launchers = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(f.root.path().join("data")).unwrap() {
+        let path = entry.unwrap().path();
+        if !path
+            .file_name()
             .unwrap()
-            .lines()
-            .collect::<Vec<_>>(),
-        ["-c", "model_reasoning_effort=\"high\"", "--version"]
+            .to_string_lossy()
+            .starts_with("codex-launcher-")
+        {
+            continue;
+        }
+        let launcher = path.join("codex");
+        let output = std::process::Command::new(&launcher)
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let argv = String::from_utf8(output.stdout).unwrap();
+        let arguments: Vec<_> = argv.lines().collect();
+        let ["-c", effort, "--version"] = arguments.as_slice() else {
+            panic!("unexpected native launcher arguments: {argv}");
+        };
+        assert!(launchers.insert((*effort).to_owned(), launcher).is_none());
+    }
+    assert_eq!(
+        launchers.keys().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "model_reasoning_effort=\"high\"",
+            "model_reasoning_effort=\"low\""
+        ]
     );
+    let launcher = &launchers["model_reasoning_effort=\"high\""];
     assert_eq!(std::fs::read(&config).unwrap(), before);
     assert!(!f.root.path().join("native-config/auth.json").exists());
     // A second assembly may reuse identical generated policy, never overwrite a replacement.
     f.load().unwrap();
-    std::fs::write(&launcher, "replacement").unwrap();
+    std::fs::write(launcher, "replacement").unwrap();
     assert_eq!(f.error().path, "/execution/codex");
 }
 

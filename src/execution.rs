@@ -2,10 +2,13 @@
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
+    ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
 };
 use taskloop::*;
+
+const CLARIFICATION_EFFORT: &str = "low";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,8 +30,114 @@ struct ExecutionConfig {
     article_goal_ms: Option<u64>,
     #[serde(default)]
     article_synthesis_ms: Option<u64>,
+    #[serde(default)]
+    preparation_model: Option<PreparationModel>,
     trace: TraceConfig,
 }
+/// Optional local analysis transport used only before research is approved.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreparationModel {
+    connection_file: PathBuf,
+    config_dir: PathBuf,
+    session_dir: PathBuf,
+}
+impl PreparationModel {
+    fn connection(
+        &self,
+        node: &Path,
+        cli: &Path,
+        data: &Path,
+        native_dirs: [&Path; 2],
+    ) -> Result<(MilkieConfig, String, url::Url, String)> {
+        let config_dir = absolute_directory(&self.config_dir)?;
+        let session_dir = absolute_directory(&self.session_dir)?;
+        let overlaps = |lhs: &Path, rhs: &Path| lhs.starts_with(rhs) || rhs.starts_with(lhs);
+        if overlaps(&config_dir, &session_dir)
+            || [config_dir.as_path(), session_dir.as_path()]
+                .iter()
+                .any(|dir| {
+                    overlaps(dir, data) || native_dirs.iter().any(|native| overlaps(dir, native))
+                })
+        {
+            return Err(invalid(
+                "/execution/preparation_model/storage",
+                "准备模型需要独立的配置和会话目录",
+            ));
+        }
+        let connection = absolute_file(&self.connection_file)?;
+        let bytes = read_bounded(&connection, 65536)?;
+        let conn: Connection = serde_json::from_value(parse_unique(&bytes)?).map_err(|_| {
+            invalid(
+                "/execution/preparation_model/connection",
+                "准备模型连接格式不受支持",
+            )
+        })?;
+        let (provider, model) = conn.fields.model.split_once('/').ok_or_else(|| {
+            invalid(
+                "/execution/preparation_model/connection",
+                "准备模型须使用 provider/model 格式",
+            )
+        })?;
+        let models_path = absolute_file(&config_dir.join("models.json"))?;
+        if !models_path.starts_with(&config_dir) {
+            return Err(invalid(
+                "/execution/preparation_model/provider",
+                "准备模型的配置必须位于专用配置目录",
+            ));
+        }
+        let model_bytes = read_bounded(&models_path, 65536)?;
+        let models = parse_unique(&model_bytes)?;
+        let source = &models["providers"][provider];
+        let url = source["baseUrl"]
+            .as_str()
+            .and_then(|url| url::Url::parse(url).ok());
+        if conn.contract_version != 1
+            || conn.fields.transport != "agent-cli"
+            || conn.fields.runtime != "pi"
+            || source["api"] != "openai-completions"
+            || !url.as_ref().is_some_and(|url| {
+                url.scheme() == "http"
+                    && url.host_str() == Some("127.0.0.1")
+                    && url.port().is_some()
+                    && url.path() == "/v1"
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            })
+            || !source["models"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["id"] == model))
+        {
+            return Err(invalid(
+                "/execution/preparation_model/provider",
+                "准备模型须为经专用 Pi 配置连接的本机 OpenAI 兼容模型",
+            ));
+        }
+        let config = MilkieConfig::new(
+            node,
+            connection,
+            data.join("milkie-preparation"),
+            MilkieStorage {
+                config_dir,
+                session_dir,
+            },
+        )?
+        .args([cli.as_os_str()])
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1");
+        let mut endpoint = url.expect("validated local URL");
+        endpoint.set_path("/v1/chat/completions");
+        Ok((
+            config,
+            crate::domain::hash(&[bytes, model_bytes].concat()),
+            endpoint,
+            model.to_owned(),
+        ))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TraceConfig {
@@ -132,7 +241,10 @@ fn absolute_directory(path: &Path) -> Result<PathBuf> {
 fn install_codex_launcher(data: &Path, binary: &Path, effort: &str) -> Result<(PathBuf, Vec<u8>)> {
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-    if effort != crate::tier::HIGHER.effort && effort != crate::tier::ROUTINE.effort {
+    if effort != crate::tier::HIGHER.effort
+        && effort != crate::tier::ROUTINE.effort
+        && effort != CLARIFICATION_EFFORT
+    {
         return Err(invalid("/execution/codex", "启动器只注入已登记推理强度"));
     }
     let binary = binary
@@ -192,9 +304,24 @@ fn install_codex_launcher(_: &Path, _: &Path, _: &str) -> Result<(PathBuf, Vec<u
         "显式原生启动器当前仅支持Unix平台",
     ))
 }
+fn codex_launcher_path(data: &Path, binary: &Path, effort: &str) -> Result<(OsString, Vec<u8>)> {
+    let (directory, script) = install_codex_launcher(data, binary, effort)?;
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let paths = [
+        directory,
+        binary.parent().expect("absolute file parent").to_owned(),
+    ]
+    .into_iter()
+    .chain(std::env::split_paths(&inherited));
+    let path = std::env::join_paths(paths)
+        .map_err(|_| invalid("/execution/codex", "无法构造原生启动路径"))?;
+    Ok((path, script))
+}
 /// A validated assembly. Only the native adapter reads auth.json.
 pub struct ExecutionSetup {
     executor: Arc<MilkieExecutor>,
+    early_planner: Option<Arc<MilkieExecutor>>,
+    preparation_model: Option<crate::orchestration::RapidPreparation>,
     discovery: Option<Arc<MilkieExecutor>>,
     trace: TraceOptions,
     policy: TracePolicy,
@@ -338,6 +465,11 @@ impl ExecutionSetup {
                 }
             }
         }
+        let preparation = config
+            .preparation_model
+            .as_ref()
+            .map(|model| model.connection(&node, &cli, &data, [&config_dir, &session_dir]))
+            .transpose()?;
         let mut milkie = MilkieConfig::new(
             node,
             connection,
@@ -348,24 +480,37 @@ impl ExecutionSetup {
             },
         )?
         .args([cli.as_os_str()]);
-        let launcher = if let Some(binary) = codex_binary {
-            let (directory, script) = install_codex_launcher(&data, &binary, admitted.effort)?;
-            let inherited_path = std::env::var_os("PATH").unwrap_or_default();
-            let search = [
-                directory,
-                binary.parent().expect("absolute file parent").to_owned(),
-            ]
-            .into_iter()
-            .chain(std::env::split_paths(&inherited_path));
-            let path = std::env::join_paths(search)
-                .map_err(|_| invalid("/execution/codex", "无法构造原生启动路径"))?;
+        let early_planner = if let Some(binary) = &codex_binary {
+            let (path, _) = codex_launcher_path(&data, binary, CLARIFICATION_EFFORT)?;
+            Some(Arc::new(MilkieExecutor::new(
+                milkie.clone().env("PATH", path),
+            )?))
+        } else {
+            None
+        };
+        let launcher = if let Some(binary) = &codex_binary {
+            let (path, script) = codex_launcher_path(&data, binary, admitted.effort)?;
             milkie = milkie.env("PATH", path);
             script
         } else {
             Vec::new()
         };
         // Source settings and generated policy are host facts, never Agent-provided arguments.
-        let binding = crate::domain::hash(&[bytes, native, conn_bytes, launcher].concat());
+        let preparation_digest = preparation
+            .as_ref()
+            .map_or_else(Vec::new, |(_, digest, _, _)| digest.as_bytes().to_vec());
+        let binding = crate::domain::hash(
+            &[bytes, native, conn_bytes, launcher, preparation_digest].concat(),
+        );
+        let preparation_model = preparation
+            .map(|(config, _, endpoint, model)| {
+                MilkieExecutor::new(config).map(|executor| crate::orchestration::RapidPreparation {
+                    endpoint,
+                    model,
+                    transport: Arc::new(executor),
+                })
+            })
+            .transpose()?;
         let discovery = if config.native_search {
             Some(Arc::new(MilkieExecutor::new(
                 milkie.clone().web_search(MilkieWebSearchMode::Live),
@@ -375,6 +520,8 @@ impl ExecutionSetup {
         };
         Ok(Self {
             executor: Arc::new(MilkieExecutor::new(milkie)?),
+            early_planner,
+            preparation_model,
             discovery,
             trace: TraceOptions {
                 max_events_per_run: config.trace.max_events_per_run,
@@ -416,6 +563,11 @@ impl ExecutionSetup {
     pub async fn open(self, root: &Path, data: &Path) -> Result<(Arc<Runtime>, String)> {
         let goal_limits = self.goal_limits();
         let version = format!("inquiry-article@0.4.5:{}", self.binding);
+        let preparation_primary = self
+            .early_planner
+            .as_ref()
+            .unwrap_or(&self.executor)
+            .clone();
         let mut bindings = if let Some(discovery) = self.discovery {
             crate::orchestration::native_bindings(
                 self.executor,
@@ -428,6 +580,14 @@ impl ExecutionSetup {
         } else {
             crate::orchestration::bindings(self.executor, version)
         };
+        if let Some(planner) = self.early_planner.as_ref() {
+            crate::orchestration::bind_early_planner(&mut bindings, planner.clone());
+        }
+        crate::orchestration::bind_preparation_planner(
+            &mut bindings,
+            preparation_primary,
+            self.preparation_model,
+        );
         let grant = bindings
             .grants
             .get_mut("local-readonly")

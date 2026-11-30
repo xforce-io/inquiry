@@ -1,6 +1,8 @@
 //! Inquiry-owned finite research graph, registered through public TaskLoop contracts.
 use crate::article::{self, alignment};
+mod early_planner;
 mod goal_alignment;
+pub(crate) use early_planner::{ClarificationPrompt, RapidPreparation};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 use taskloop::*;
@@ -8,6 +10,9 @@ use taskloop::*;
 pub const PROFILE: &str = "inquiry-article@2";
 pub const TEMPLATE: &str = "inquiry-article@2";
 pub const ALIGNED_PROFILE: &str = "inquiry-article@3";
+pub const EARLY_ALIGNED_PROFILE: &str = "inquiry-article@4";
+pub const PREPARATION_PROFILE: &str = "inquiry-article@5";
+pub const APPROVAL_NODE: &str = "approve";
 /// Explicit writing time allocation within the existing Goal budget.
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +40,7 @@ pub fn limits() -> GoalLimits {
     }
 }
 pub fn bindings(agent: Arc<dyn Executor>, version: String) -> HostBindings {
+    let planner = agent.clone();
     let agent: Arc<dyn Executor> = Arc::new(article::revise::ReviseGuard(agent));
     let search = Arc::new(crate::domain::Search::default());
     let mut b = HostBindings::default()
@@ -53,6 +59,8 @@ pub fn bindings(agent: Arc<dyn Executor>, version: String) -> HostBindings {
         .tool(search.clone())
         .tool(Arc::new(article::FetchSource))
         .tool(Arc::new(article::ReadSource));
+    bind_early_planner(&mut b, planner.clone());
+    bind_preparation_planner(&mut b, planner, None);
     b.grants.insert(
         "local-readonly".into(),
         Grant {
@@ -67,6 +75,30 @@ pub fn bindings(agent: Arc<dyn Executor>, version: String) -> HostBindings {
         },
     );
     b
+}
+pub(crate) fn bind_early_planner(bindings: &mut HostBindings, transport: Arc<dyn Executor>) {
+    bindings.executors.insert(
+        early_planner::EXECUTOR.into(),
+        Arc::new(early_planner::EarlyPlanner(
+            transport,
+            early_planner::ENTRY,
+            None,
+        )),
+    );
+}
+pub(crate) fn bind_preparation_planner(
+    bindings: &mut HostBindings,
+    transport: Arc<dyn Executor>,
+    rapid: Option<RapidPreparation>,
+) {
+    bindings.executors.insert(
+        early_planner::PREPARATION_EXECUTOR.into(),
+        Arc::new(early_planner::EarlyPlanner(
+            transport,
+            early_planner::PREPARATION_ENTRY,
+            rapid,
+        )),
+    );
 }
 pub fn native_bindings(
     agent: Arc<dyn Executor>,
@@ -840,6 +872,8 @@ pub fn registry_with_stage_budgets(
                     receipt.profiles["inquiry-article@1"].clone(),
                     receipt.profiles[PROFILE].clone(),
                     receipt.profiles[ALIGNED_PROFILE].clone(),
+                    receipt.profiles[EARLY_ALIGNED_PROFILE].clone(),
+                    receipt.profiles[PREPARATION_PROFILE].clone(),
                 ],
                 capabilities: {
                     let mut granted = capabilities.clone();

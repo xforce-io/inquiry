@@ -1,6 +1,8 @@
 //! Registration of the Goal-aligned research method. The previous Profiles remain readable.
 use super::*;
 
+const PLAN_SEMANTICS: &str = "goal_alignment_semantics";
+const PREPARATION_SEMANTICS: &str = "article-goal_alignment_semantics@2";
 const CHECK_EVIDENCE: &str = concat!(
     " In both candidate.evidence_refs and each results[].evidence_refs, copy only exact strings ",
     "from CheckInput.evidence_refs. That list is the complete allowlist. Put JSON paths, requirement IDs, ",
@@ -284,7 +286,7 @@ pub(super) fn register_profile(
             "Every required origin, work node, output and mandatory check is valid.",
         ),
         (
-            "goal_alignment_semantics",
+            PLAN_SEMANTICS,
             "article.agent",
             concat!(
                 "Compare the original goal, goal_inputs.scope, goal_inputs.seed_urls and runtime planning signals with the proposed alignment literal. ",
@@ -306,20 +308,29 @@ pub(super) fn register_profile(
                 "id":id,"instruction":instruction,"pass_condition":condition,"evidence_required":true
             })],
         )?;
-        r.register_checker(
-            &entry_ref,
-            CheckerContract {
-                entry_ref: entry_ref.clone(),
-                rules_ref,
-                result_slot: "evaluation".into(),
-                fresh_context: true,
-                goal_input_fields: vec![
-                    "scope".into(),
-                    "seed_urls".into(),
-                    CHECK_PLANNING_SIGNALS.into(),
-                ],
-            },
-        )?;
+        let checker = CheckerContract {
+            entry_ref: entry_ref.clone(),
+            rules_ref,
+            result_slot: "evaluation".into(),
+            fresh_context: true,
+            goal_input_fields: vec![
+                "scope".into(),
+                "seed_urls".into(),
+                CHECK_PLANNING_SIGNALS.into(),
+            ],
+        };
+        r.register_checker(&entry_ref, checker.clone())?;
+        if id == PLAN_SEMANTICS {
+            // Three clarification attempts still share the fixed 9-minute planning deadline.
+            check_entry(r, PREPARATION_SEMANTICS, executor, instruction, 180_000)?;
+            r.register_checker(
+                PREPARATION_SEMANTICS,
+                CheckerContract {
+                    entry_ref: PREPARATION_SEMANTICS.into(),
+                    ..checker
+                },
+            )?;
+        }
         requirements.push(json!({
             "id":id,"phase":"plan","checker_ref":entry_ref,"rules_digest":digest,"target_outputs":[],"required":true
         }));
@@ -328,9 +339,88 @@ pub(super) fn register_profile(
     profile["planner_entry_ref"] = json!("article-planner@3");
     profile["templates"] = json!([ALIGNED_PROFILE]);
     profile["capabilities"] = json!(capabilities);
-    r.register_template(serde_json::from_value(json!({
+    let template = json!({
         "id":"inquiry-article","version":"3","nodes":nodes,"outputs":outputs,"checks":checks
-    }))?)?;
-    r.register_profile(serde_json::from_value(profile)?)?;
+    });
+    r.register_template(serde_json::from_value(template.clone())?)?;
+    r.register_profile(serde_json::from_value(profile.clone())?)?;
+    r.register_entry(
+        early_planner::ENTRY,
+        entry(
+            early_planner::EXECUTOR,
+            early_planner::INSTRUCTION,
+            "article-planner-input",
+            &["artifact.write"],
+            &[("proposal", "_tl.planner-result@1")],
+            false,
+        ),
+        policy("early-planner", 180_000, 8),
+    )?;
+    profile["version"] = json!("4");
+    profile["planner_entry_ref"] = json!(early_planner::ENTRY);
+    r.register_profile(serde_json::from_value(profile.clone())?)?;
+    register_preparation(r, profile, template)?;
+    capabilities.push("article-approve@1".into());
     Ok(capabilities)
+}
+
+fn register_preparation(
+    r: &mut OrchestrationRegistry,
+    mut profile: Value,
+    mut template: Value,
+) -> Result<()> {
+    r.register_entry(
+        early_planner::PREPARATION_ENTRY,
+        entry(
+            early_planner::PREPARATION_EXECUTOR,
+            early_planner::PREPARATION_INSTRUCTION,
+            "article-planner-input",
+            &["artifact.write"],
+            &[("proposal", "_tl.planner-result@1")],
+            false,
+        ),
+        policy("preparation-planner", 180_000, 8),
+    )?;
+    // TaskLoop's input node owns the waiting state and the once-only signal.
+    r.register_schema(
+        "article-plan-approval",
+        br#"{"type":"object","properties":{"plan_digest":{"type":"string","pattern":"^[a-f0-9]{64}$"}},"required":["plan_digest"],"additionalProperties":false}"#,
+    )?;
+    r.register_capability(serde_json::from_value(json!({
+        "protocol_version":1,"id":"article-approve","version":"1","kind":"input",
+        "inputs":{},"outputs":{"value":{"schema_ref":"article-plan-approval"}},
+        "gate":"_tl.schema@1","max_rule_check_ms":2000,
+        "signal_schema_ref":"article-plan-approval","max_wait_ms":540000
+    }))?)?;
+    let nodes = template["nodes"].as_object_mut().expect("typed template");
+    for (id, node) in nodes.iter_mut() {
+        if id != alignment::NODE {
+            node["depends_on"]
+                .as_array_mut()
+                .expect("typed dependencies")
+                .push(json!(APPROVAL_NODE));
+        }
+    }
+    nodes.insert(
+        APPROVAL_NODE.into(),
+        template_node("article-approve", &[alignment::NODE], json!({})),
+    );
+    template["version"] = json!("5");
+    profile["version"] = json!("5");
+    profile["planner_entry_ref"] = json!(early_planner::PREPARATION_ENTRY);
+    let semantics = profile["checks"]
+        .as_array_mut()
+        .expect("typed checks")
+        .iter_mut()
+        .find(|check| check["id"] == PLAN_SEMANTICS)
+        .expect("semantic plan check");
+    semantics["checker_ref"] = json!(PREPARATION_SEMANTICS);
+    profile["templates"] = json!([PREPARATION_PROFILE]);
+    profile["capabilities"]
+        .as_array_mut()
+        .expect("typed capabilities")
+        .push(json!("article-approve@1"));
+    r.register_template(serde_json::from_value(template)?)?;
+    r.register_profile(serde_json::from_value(profile)?)?;
+    Ok(())
 }

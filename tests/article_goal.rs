@@ -1193,36 +1193,37 @@ impl Executor for Agent {
         let (slot, value) = match role {
             GoalRunRole::Planner { attempt } => {
                 let t = &inv.stage_input["template"];
-                let mut nodes=t["nodes"].as_object().unwrap().iter().map(|(id,n)| (id.clone(),json!({"capability_ref":n["capabilities"][0],"depends_on":n["depends_on"],"inputs":n["inputs"]}))).collect::<serde_json::Map<_,_>>();
-                if let Some(align) = nodes.get_mut("align") {
-                    let decision = inv.stage_input["goal"]
+                let early = matches!(
+                    inv.entry.executor.as_str(),
+                    "article.early-planner" | "article.preparation-planner"
+                );
+                let mut nodes = serde_json::Map::new();
+                if !early {
+                    nodes = t["nodes"].as_object().unwrap().iter().map(|(id,n)| (id.clone(),json!({"capability_ref":n["capabilities"][0],"depends_on":n["depends_on"],"inputs":n["inputs"]}))).collect();
+                }
+                if early || nodes.contains_key("align") {
+                    let question = inv.stage_input[if early { "question" } else { "goal" }]
                         .as_str()
-                        .unwrap()
-                        .starts_with("Decide");
-                    align["inputs"]["alignment"] = json!({
-                        "kind":"literal","value":{
-                            "purpose":if decision {"decision_consulting"} else {"technical_research"},
-                            "basis":{
-                                "audience":null,"purpose":inv.stage_input["goal"],"deliverables":["Report"],
-                                "scope":["Mechanism and its applicability"],"non_goals":[],"constraints":[],
-                                "requirements":[{"id":"R1","result":"Meet the original purpose",
-                                    "completion":"Address the question using saved evidence","origins":[{"kind":"original"}]}],
-                                "assumptions":[],"unknowns":[]
-                            },
-                            "coverage":{"selection_reason":"The report links to saved evidence and is independently reviewed.",
-                                "requirements":[{"requirement_id":"R1","work_nodes":["scope","synthesize","revise"],
-                                    "output":"article","check":"semantic"}]}
-                        }
+                        .unwrap();
+                    let mut alignment = json!({
+                        "purpose":if question.starts_with("Decide") {"decision_consulting"} else {"technical_research"},
+                        "basis":{
+                            "audience":null,"purpose":question,"deliverables":["Report"],
+                            "scope":["Mechanism and its applicability"],"non_goals":[],"constraints":[],
+                            "requirements":[{"id":"R1","result":"Meet the original purpose",
+                                "completion":"Address the question using saved evidence","origins":[{"kind":"original"}]}],
+                            "assumptions":[],"unknowns":[]
+                        },
+                        "coverage":{"selection_reason":"The report links to saved evidence and is independently reviewed.",
+                            "requirements":[{"requirement_id":"R1","work_nodes":["scope","synthesize","revise"],
+                                "output":"article","check":"semantic"}]}
                     });
-                    let question = inv.stage_input["goal"].as_str().unwrap();
                     let repair = question.starts_with("Repair");
                     if question.starts_with("Omit") || repair {
-                        let alignment = &mut align["inputs"]["alignment"]["value"];
-                        alignment["basis"]["requirements"]
-                            .as_array_mut().unwrap().push(json!({
-                                "id":"R2","result":"No unmeasured implementation claims",
-                                "completion":"Use documented facts only","origins":[{"kind":"original"}]
-                            }));
+                        alignment["basis"]["requirements"].as_array_mut().unwrap().push(json!({
+                            "id":"R2","result":"No unmeasured implementation claims",
+                            "completion":"Use documented facts only","origins":[{"kind":"original"}]
+                        }));
                         if repair && attempt > 1 {
                             assert!(
                                 inv.stage_input["planning_feedback"]["check_results"]
@@ -1238,6 +1239,18 @@ impl Executor for Agent {
                                 }));
                         }
                     }
+                    if early {
+                        assert!(
+                            t.is_null(),
+                            "the model must not receive the frozen template"
+                        );
+                        tools.call("artifact.write", json!({"slot":"proposal","value":{"kind":"alignment","value":alignment}})).await.unwrap();
+                        return ExecutionOutcome::Completed {
+                            usage: json!({"controlled_fixture":true}),
+                        };
+                    }
+                    nodes.get_mut("align").unwrap()["inputs"]["alignment"] =
+                        json!({"kind":"literal","value":alignment});
                 }
 
                 (
@@ -1484,12 +1497,80 @@ impl Executor for Clarifying {
         tools: Arc<dyn ToolBridge>,
         cancel: CancellationToken,
     ) -> ExecutionOutcome {
+        const ONTOLOGY: &str = "什么是本体论";
+        let question = inv.inputs["question"].as_str().unwrap_or_default();
+        let replies = &inv.signal_facts;
+        let sample = question == ONTOLOGY;
+        let clarify_twice = question.contains("澄清两轮") || sample;
         if matches!(
             tools.goal_context().unwrap().role,
             GoalRunRole::Planner { .. }
-        ) && inv.signal_facts.is_empty()
-        {
-            tools.call("artifact.write",json!({"slot":"proposal","value":{"protocol_version":1,"kind":"needs_input","input_schema_ref":"article-clarification","reason":"Which object is intended?"}})).await.unwrap();
+        ) {
+            let value = if sample && replies.len() >= 2 {
+                let correction = replies.last().unwrap();
+                assert!(
+                    correction.payload["clarification"]
+                        .as_str()
+                        .unwrap()
+                        .contains("普通数据模型")
+                );
+                json!({"kind":"alignment","value":{
+                    "purpose":"technical_research",
+                    "basis":{"audience":null,"purpose":"理解 Palantir Ontology 与普通数据模型有什么不同",
+                        "deliverables":["一份比较说明和一个业务例子"],
+                        "scope":["Palantir Ontology 和普通数据模型的区别"],
+                        "non_goals":["哲学本体论的历史"],"constraints":[],
+                        "requirements":[{"id":"R1","result":"说明 Palantir Ontology 与普通数据模型的区别",
+                            "completion":"用同一个业务对象对照数据结构、对象关系和可以执行的操作",
+                            "origins":[{"kind":"original"},{"kind":"signal","signal_id":correction.id}]}],
+                        "assumptions":[],"unknowns":[]},
+                    "coverage":{"selection_reason":"以同一业务对象核对差异",
+                        "requirements":[{"requirement_id":"R1","work_nodes":["scope","synthesize","revise"],
+                            "output":"article","check":"semantic"}]}
+                }})
+            } else if replies.is_empty() || clarify_twice && replies.len() < 2 {
+                if !matches!(
+                    inv.entry.executor.as_str(),
+                    "article.early-planner" | "article.preparation-planner"
+                ) {
+                    json!({"protocol_version":1,"kind":"needs_input","input_schema_ref":"article-clarification","reason":"Which object is intended?"})
+                } else if replies.is_empty() && !sample {
+                    json!({"kind":"clarify","understanding":"The research subject is open.",
+                        "question":"Which domain?","choices":["Philosophy","Knowledge engineering"],"impact":"The choice determines the subject."})
+                } else if replies.is_empty() {
+                    json!({"kind":"clarify","understanding":"你想弄清楚本体论的含义，目前还不知道你在哪个语境遇到它。",
+                        "question":"你是在哪里遇到「本体论」这个词的？",
+                        "impact":"这个词在不同语境指向不同的问题。"})
+                } else {
+                    let context = replies[0].payload["clarification"].as_str().unwrap();
+                    json!({"kind":"clarify","understanding":format!("你想理解「本体论」在这个语境的含义：{context}"),
+                        "question":"你想理解这个术语为何这么叫，还是想知道它和普通数据模型的区别？",
+                        "choices":["为何这么叫","与数据模型的区别","适用边界","第四项建议"],"impact":"这个选择会决定例子和对比对象。"})
+                }
+            } else {
+                return Agent {
+                    final_verdict: "pass",
+                }
+                .execute(inv, tools, cancel)
+                .await;
+            };
+            let args = if inv.entry.executor == "article.preparation-planner" {
+                value
+            } else {
+                json!({"slot":"proposal","value":value})
+            };
+            tools.call("artifact.write", args).await.unwrap();
+            if sample && replies.is_empty() {
+                let later = tools
+                    .call(
+                        "artifact.write",
+                        json!({"kind":"clarify","understanding":"第二个候选",
+                            "question":"这条不应替换已经接纳的首问","impact":"核对同一轮只有一个结果"}),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(later["status"], "already_submitted");
+            }
             ExecutionOutcome::Completed {
                 usage: json!({"controlled_fixture":true}),
             }
@@ -1623,7 +1704,7 @@ async fn goal_aligned_http_binds_the_final_evaluation_to_the_locked_goal_and_fin
     assert_eq!(view["goal"]["spec"]["goal"], question);
     assert_eq!(
         view["goal"]["spec"]["profile_ref"],
-        orchestration::ALIGNED_PROFILE
+        orchestration::EARLY_ALIGNED_PROFILE
     );
     let outputs = view["outputs"].as_array().unwrap();
     let alignment = outputs
@@ -1665,6 +1746,136 @@ async fn goal_aligned_http_binds_the_final_evaluation_to_the_locked_goal_and_fin
             .any(|r| r["id"] == "goal_alignment")
     );
     app.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn confirmed_preparation_gates_all_research_and_reuses_the_exact_plan() {
+    let fixture = HttpFixture::new(Arc::new(Agent {
+        final_verdict: "pass",
+    }))
+    .await;
+    let original = "Explain ontology in philosophy for beginners";
+    let (code, result) = fixture
+        .request(
+            "POST",
+            "/api/research",
+            Some(json!({
+                "question":original,"request_key":"prepare-clear","prepare":true
+            })),
+        )
+        .await;
+    assert_eq!(code, 200, "{result}");
+    let id = result["id"].as_str().unwrap();
+    let pending = fixture.wait(id, "waiting").await;
+    assert_eq!(pending["snapshot"]["current_state"], "await_approval");
+    assert_eq!(pending["goal"]["spec"]["goal"], original);
+    let plan: LockedPlan = serde_json::from_value(pending["task_list"].clone()).unwrap();
+    let wait = &pending["goal"]["waiting"][0];
+    assert_eq!(wait["node_id"], orchestration::APPROVAL_NODE);
+    for (node, spec) in &plan.proposal.nodes {
+        if node != "align" && node != orchestration::APPROVAL_NODE {
+            assert!(
+                spec.depends_on
+                    .iter()
+                    .any(|dep| dep == orchestration::APPROVAL_NODE),
+                "{node}"
+            );
+            assert_eq!(pending["goal"]["nodes"][node]["status"], "pending");
+        }
+    }
+    let mut input = json!({"plan_digest":plan.plan_digest,"wait_id":wait["wait_id"],"nonce":wait["nonce"],"request_key":"approval-once","expected_revision":pending["snapshot"]["revision"]});
+    let path = format!("/api/research/{id}/approve");
+    let mut wrong = input.clone();
+    wrong["plan_digest"] = json!("0".repeat(64));
+    assert_eq!(fixture.request("POST", &path, Some(wrong)).await.0, 409);
+    let mut old = input.clone();
+    old["expected_revision"] = json!(0);
+    old["request_key"] = json!("stale-approval");
+    assert_eq!(fixture.request("POST", &path, Some(old)).await.0, 409);
+    let again = fixture.wait(id, "waiting").await;
+    assert_eq!(again["task_list"], pending["task_list"]);
+    assert_eq!(again["goal"]["nodes"]["scope"]["status"], "pending");
+    input["expected_revision"] = again["snapshot"]["revision"].clone();
+    let (code, receipt) = fixture.request("POST", &path, Some(input.clone())).await;
+    assert_eq!(code, 200, "{receipt}");
+    let finished = fixture.wait(id, "completed").await;
+    let (code, replay) = fixture.request("POST", &path, Some(input)).await;
+    assert_eq!(code, 200, "{replay}");
+    assert_eq!(receipt, replay);
+    assert_eq!(finished["task_list"], pending["task_list"]);
+    assert_eq!(finished["goal"]["nodes"]["approve"]["status"], "succeeded");
+    fixture.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn preparation_accepts_two_clarifications_before_it_can_be_approved() {
+    let fixture = HttpFixture::new(Arc::new(Clarifying)).await;
+    let question = "什么是本体论";
+    let (code, created) = fixture
+        .request(
+            "POST",
+            "/api/research",
+            Some(json!({
+                "question":question,"request_key":"prepare-two-rounds","prepare":true
+            })),
+        )
+        .await;
+    assert_eq!(code, 200, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let mut last_wait = None;
+    for (i, answer) in [
+        "我在 Palantir 报告里遇到这个词",
+        "请按这条说明纠正对我的问题的理解：\n我想知道 Palantir Ontology 与普通数据模型有什么不同",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let view = fixture.wait(id, "waiting").await;
+        assert_eq!(view["snapshot"]["current_state"], "await_clarification");
+        assert!(view["task_list"].is_null());
+        assert!(view["goal"]["nodes"].as_object().unwrap().is_empty());
+        let wait = view["goal"]["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|wait| wait["node_id"].is_null() && wait["consumed"] == false)
+            .unwrap();
+        let wait_id = wait["wait_id"].as_str().unwrap();
+        let prompt = &view["clarification_prompts"][wait_id];
+        assert!(prompt["understanding"].is_string());
+        assert!(prompt["question"].is_string());
+        if i == 0 {
+            assert!(prompt["question"].as_str().unwrap().contains("在哪里遇到"));
+        }
+        if let Some(previous) = last_wait.replace(wait_id.to_owned()) {
+            assert_ne!(previous, wait_id);
+            assert!(
+                prompt["understanding"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Palantir")
+            );
+        }
+        let answer = json!({"clarification":answer,"urls":[],"wait_id":wait["wait_id"],"nonce":wait["nonce"],"request_key":format!("reply-{i}"),"expected_revision":view["snapshot"]["revision"]});
+        let (code, receipt) = fixture
+            .request("POST", &format!("/api/research/{id}/sources"), Some(answer))
+            .await;
+        assert_eq!(code, 200, "{receipt}");
+    }
+    let review = fixture.wait(id, "waiting").await;
+    assert_eq!(review["snapshot"]["current_state"], "await_approval");
+    assert_eq!(review["goal"]["spec"]["goal"], question);
+    assert_eq!(review["goal"]["nodes"]["scope"]["status"], "pending");
+    let plan: LockedPlan = serde_json::from_value(review["task_list"].clone()).unwrap();
+    let alignment = article::alignment::Alignment::from_proposal(&plan.proposal).unwrap();
+    assert!(alignment.basis.scope[0].contains("普通数据模型"));
+    assert!(
+        review["clarification_prompts"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    fixture.runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -1824,10 +2035,35 @@ async fn goal_http_preserves_versions_and_denies_cross_research_artifacts() {
 #[tokio::test]
 async fn goal_clarification_replay_keeps_original_wait_identity_after_completion() {
     let fixture = HttpFixture::new(Arc::new(Clarifying)).await;
-    let id = fixture.create("clarify").await;
-    let view = fixture.wait(&id, "waiting").await;
+    let (code, created) = fixture
+        .request(
+            "POST",
+            "/api/research",
+            Some(json!({
+                "question":"What is ontology?", "request_key":"clarify", "goal_aligned":true
+            })),
+        )
+        .await;
+    assert_eq!(code, 200, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let view = fixture.wait(id, "waiting").await;
+    assert_eq!(view["snapshot"]["current_state"], "await_clarification");
+    assert!(view["goal"]["nodes"].as_object().unwrap().is_empty());
+    assert!(view["goal"]["plan_digest"].is_null());
     let wait = &view["goal"]["waiting"][0];
+    assert!(wait["reason"].as_str().unwrap().contains("1. Philosophy"));
     let input = json!({"urls":[],"clarification":"The official object and original scope","wait_id":wait["wait_id"],"nonce":wait["nonce"],"request_key":"clarification-once","expected_revision":view["snapshot"]["revision"]});
+    let mut blank = input.clone();
+    blank["clarification"] = json!("  ");
+    let (code, _) = fixture
+        .request("POST", &format!("/api/research/{id}/sources"), Some(blank))
+        .await;
+    assert_eq!(code, 400);
+    let refreshed = fixture.wait(id, "waiting").await;
+    assert_eq!(
+        refreshed["snapshot"]["revision"],
+        view["snapshot"]["revision"]
+    );
     let (code, receipt) = fixture
         .request(
             "POST",
@@ -1836,7 +2072,8 @@ async fn goal_clarification_replay_keeps_original_wait_identity_after_completion
         )
         .await;
     assert_eq!(code, 200, "{receipt}");
-    let finished = fixture.wait(&id, "completed").await;
+    let finished = fixture.wait(id, "completed").await;
+    assert_eq!(finished["goal"]["spec"]["goal"], "What is ontology?");
     let (code, replay) = fixture
         .request("POST", &format!("/api/research/{id}/sources"), Some(input))
         .await;
@@ -1849,6 +2086,60 @@ async fn goal_clarification_replay_keeps_original_wait_identity_after_completion
         again["goal"]["budget"]["runs_used"],
         finished["goal"]["budget"]["runs_used"]
     );
+    fixture.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn early_clarification_expires_before_any_research_node_is_created() {
+    let fixture = HttpFixture::new(Arc::new(Clarifying)).await;
+    let question = "What is ontology?";
+    for (profile, template) in [
+        (
+            orchestration::EARLY_ALIGNED_PROFILE,
+            orchestration::ALIGNED_PROFILE,
+        ),
+        (
+            orchestration::PREPARATION_PROFILE,
+            orchestration::PREPARATION_PROFILE,
+        ),
+    ] {
+        let receipt = fixture
+            .runtime
+            .goals()
+            .unwrap()
+            .submit(
+                GoalRequest {
+                    protocol_version: 1,
+                    request_key: format!("expire-clarification-{profile}"),
+                    grant_ref: "local-readonly".into(),
+                    spec: GoalSpec {
+                        goal: question.into(),
+                        inputs: json!({"question":question,"scope":"fixture","seed_urls":[]}),
+                        profile_ref: profile.into(),
+                        planning: GoalPlanning {
+                            mode: PlanningMode::Workflow,
+                            max_revisions: 2,
+                            max_planning_ms: 2_500,
+                            template_ref: Some(template.into()),
+                        },
+                        limits: orchestration::limits(),
+                        parent_goal_id: None,
+                        imports: vec![],
+                    },
+                },
+                &Caller::local(),
+            )
+            .await
+            .unwrap();
+        let id = &receipt.goal_id;
+        let waiting = fixture.wait(id, "waiting").await;
+        assert_eq!(waiting["snapshot"]["current_state"], "await_clarification");
+        let expired = fixture.wait(id, "failed").await;
+        assert_eq!(expired["snapshot"]["error"]["code"], "planning_timeout");
+        assert_eq!(expired["goal"]["spec"]["goal"], question);
+        assert!(expired["goal"]["plan_digest"].is_null());
+        assert!(expired["goal"]["nodes"].as_object().unwrap().is_empty());
+    }
     fixture.runtime.shutdown().await.unwrap();
 }
 
@@ -2192,8 +2483,41 @@ impl Executor for BrowserAgent {
                 message: "Controlled unknown stop; no native process exists".into(),
             };
         }
-        if question.contains("澄清") {
+        if question.contains("澄清") || question == "什么是本体论" {
             return Clarifying.execute(inv, tools, cancel).await;
+        }
+        if matches!(
+            inv.entry.executor.as_str(),
+            "article.early-planner" | "article.preparation-planner"
+        ) && question == "给零基础读者解释哲学中的本体论，提供两个哲学例子"
+        {
+            let sample = json!({
+                "kind":"alignment","value":{
+                    "purpose":"technical_research",
+                    "basis":{
+                        "audience":"对哲学没有基础的读者", "purpose":"读者能复述哲学本体论的问题，并在两个具体场景中辨认它。",
+                        "deliverables":["一份中文入门解释，包含一个定义和两个例子"],
+                        "scope":["哲学本体论的核心问题", "两个场景中的存在与类别问题"],
+                        "non_goals":["数据建模及知识工程中的本体"], "constraints":["避免未解释的哲学术语"],
+                        "requirements":[
+                            {"id":"R1","result":"解释哲学本体论研究什么","completion":"用通俗定义说明什么存在、存在者如何分类两个问题，并解释必要术语。","origins":[{"kind":"original"}]},
+                            {"id":"R2","result":"用两个场景说明如何提出本体论问题","completion":"给出两个不同的例子，各说明讨论对象、提出的问题，以及它为什么属于本体论。","origins":[{"kind":"original"}]}
+                        ],
+                        "assumptions":[],"unknowns":[]
+                    },
+                    "coverage":{"selection_reason":"先建立术语边界，再用保存的来源核对定义和例子。","requirements":[
+                        {"requirement_id":"R1","work_nodes":["scope","collect","synthesize","revise"],"output":"article","check":"semantic"},
+                        {"requirement_id":"R2","work_nodes":["analyze","synthesize","revise"],"output":"article","check":"semantic"}
+                    ]}
+                }
+            });
+            tools
+                .call("artifact.write", json!({"slot":"proposal","value":sample}))
+                .await
+                .unwrap();
+            return ExecutionOutcome::Completed {
+                usage: json!({"controlled_fixture":true}),
+            };
         }
         let verdict = if question.contains("未达标") {
             "fail"
@@ -2245,7 +2569,9 @@ async fn browser_goal_host() {
         definition_digest: String::new(),
         port,
         session: uuid::Uuid::new_v4().to_string(),
-        web_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("web/dist"),
+        web_dir: std::env::var_os("INQUIRY_GOAL_TEST_WEB")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("web/dist")),
         search_provider: "duckduckgo-html",
         goal_limits: inquiry::orchestration::limits(),
     });

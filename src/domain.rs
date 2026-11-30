@@ -10,6 +10,8 @@ use std::{
 };
 use taskloop::*;
 
+pub(crate) const DEFAULT_RESEARCH_SCOPE: &str = "研究公开资料，使用中文，保留限制与未知";
+
 pub fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
