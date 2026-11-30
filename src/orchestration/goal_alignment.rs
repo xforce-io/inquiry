@@ -3,6 +3,7 @@ use super::*;
 
 const PLAN_SEMANTICS: &str = "goal_alignment_semantics";
 const PREPARATION_SEMANTICS: &str = "article-goal_alignment_semantics@2";
+const RAPID_PREPARATION_SEMANTICS: &str = "article-goal_alignment_semantics@3";
 const CHECK_EVIDENCE: &str = concat!(
     " In both candidate.evidence_refs and each results[].evidence_refs, copy only exact strings ",
     "from CheckInput.evidence_refs. That list is the complete allowlist. Put JSON paths, requirement IDs, ",
@@ -161,7 +162,10 @@ fn check_entry(
         &[("evaluation", "_tl.evaluation-candidate@1")],
         false,
     );
-    if executor == "article.agent" {
+    if matches!(
+        executor,
+        "article.agent" | rapid_preparation::CHECK_EXECUTOR
+    ) {
         contract.skills.push(alignment::SKILL.into());
         contract.instruction.push_str(CHECK_EVIDENCE);
     }
@@ -327,6 +331,20 @@ pub(super) fn register_profile(
                 PREPARATION_SEMANTICS,
                 CheckerContract {
                     entry_ref: PREPARATION_SEMANTICS.into(),
+                    ..checker.clone()
+                },
+            )?;
+            check_entry(
+                r,
+                RAPID_PREPARATION_SEMANTICS,
+                rapid_preparation::CHECK_EXECUTOR,
+                instruction,
+                180_000,
+            )?;
+            r.register_checker(
+                RAPID_PREPARATION_SEMANTICS,
+                CheckerContract {
+                    entry_ref: RAPID_PREPARATION_SEMANTICS.into(),
                     ..checker
                 },
             )?;
@@ -415,11 +433,37 @@ fn register_preparation(
         .find(|check| check["id"] == PLAN_SEMANTICS)
         .expect("semantic plan check");
     semantics["checker_ref"] = json!(PREPARATION_SEMANTICS);
-    profile["templates"] = json!([PREPARATION_PROFILE]);
+    profile["templates"] = json!([LEGACY_PREPARATION_PROFILE]);
     profile["capabilities"]
         .as_array_mut()
         .expect("typed capabilities")
         .push(json!("article-approve@1"));
+    r.register_template(serde_json::from_value(template.clone())?)?;
+    r.register_profile(serde_json::from_value(profile.clone())?)?;
+
+    r.register_entry(
+        early_planner::RAPID_PREPARATION_ENTRY,
+        entry(
+            early_planner::RAPID_PREPARATION_EXECUTOR,
+            early_planner::PREPARATION_INSTRUCTION,
+            "article-planner-input",
+            &["artifact.write"],
+            &[("proposal", "_tl.planner-result@1")],
+            false,
+        ),
+        policy("rapid-preparation-planner", 180_000, 8),
+    )?;
+    template["version"] = json!("6");
+    profile["version"] = json!("6");
+    profile["templates"] = json!([PREPARATION_PROFILE]);
+    profile["planner_entry_ref"] = json!(early_planner::RAPID_PREPARATION_ENTRY);
+    let semantics = profile["checks"]
+        .as_array_mut()
+        .expect("typed checks")
+        .iter_mut()
+        .find(|check| check["id"] == PLAN_SEMANTICS)
+        .expect("semantic plan check");
+    semantics["checker_ref"] = json!(RAPID_PREPARATION_SEMANTICS);
     r.register_template(serde_json::from_value(template)?)?;
     r.register_profile(serde_json::from_value(profile)?)?;
     Ok(())

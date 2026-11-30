@@ -1813,11 +1813,8 @@ mod tests {
     fn install_draft_blob(draft: &Value, matching: bool) -> (std::path::PathBuf, String) {
         let bytes = serde_json::to_vec(draft).unwrap();
         let hash = format!("{:x}", Sha256::digest(&bytes));
-        let root = std::env::temp_dir().join(format!(
-            "inquiry-draft-blob-{}-{}",
-            std::process::id(),
-            &hash[..8]
-        ));
+        let root =
+            std::env::temp_dir().join(format!("inquiry-draft-blob-{}", uuid::Uuid::new_v4()));
         let work_dir = root.join("runs").join("run-1");
         std::fs::create_dir_all(&work_dir).unwrap();
         std::fs::create_dir_all(root.join("blobs")).unwrap();
