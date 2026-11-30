@@ -894,6 +894,7 @@ pub fn registry_with_stage_budgets(
                     receipt.profiles[PROFILE].clone(),
                     receipt.profiles[ALIGNED_PROFILE].clone(),
                     receipt.profiles[EARLY_ALIGNED_PROFILE].clone(),
+                    receipt.profiles[LEGACY_PREPARATION_PROFILE].clone(),
                     receipt.profiles[PREPARATION_PROFILE].clone(),
                 ],
                 capabilities: {

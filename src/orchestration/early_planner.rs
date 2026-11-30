@@ -202,6 +202,16 @@ fn bare_definition_term(question: &str) -> Option<&str> {
     })
 }
 
+pub(super) fn first_terminology_question(question: &str) -> Option<Reply> {
+    let term = bare_definition_term(question)?;
+    Some(Reply::Clarify {
+        understanding: format!("你想弄清「{term}」的含义，目前还需要确认使用语境。"),
+        question: format!("你是在哪里遇到「{term}」的？也可以直接说它所在的领域。"),
+        impact: "使用语境会影响要解释的概念和相关例子。".into(),
+        choices: vec![],
+    })
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ClarificationPrompt {
@@ -343,7 +353,7 @@ impl FrozenInput {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Reply {
     Clarify {
@@ -403,12 +413,8 @@ impl PlannerBridge {
             if proposal["kind"] != "clarify" {
                 return Err(invalid_reply());
             }
-            if let Some(term) = bare_definition_term(&self.frozen.goal) {
-                // Ask for the user's context with their exact term. Do not assume a meaning.
-                proposal = json!({"kind":"clarify",
-                    "understanding":format!("你想弄清「{term}」的含义，目前还需要确认使用语境。"),
-                    "question":format!("你是在哪里遇到「{term}」的？也可以直接说它所在的领域。"),
-                    "impact":"使用语境会影响要解释的概念和相关例子。"});
+            if let Some(reply) = first_terminology_question(&self.frozen.goal) {
+                proposal = serde_json::to_value(reply)?;
             }
         }
         Ok(json!({"slot":"proposal","value":self.frozen.proposal(proposal)?}))
@@ -633,16 +639,22 @@ impl Executor for EarlyPlanner {
             }),
         );
         let mut transport = &self.0;
-        let mut clarification_only = false;
+        let mut first_question = false;
         if let Some(rapid) = &self.2
             && invocation.signal_facts.is_empty()
             && matches!(
                 tools.goal_context().map(|context| context.role),
                 Some(GoalRunRole::Planner { attempt: 1 })
             )
-            && rapid
+        {
+            first_question = rapid
                 .needs_first_question(&invocation.inputs, &cancel)
-                .await
+                .await;
+        }
+        let mut clarification_only = false;
+        if let Some(rapid) = &self.2
+            && self.1 == PREPARATION_ENTRY
+            && first_question
         {
             transport = &rapid.transport;
             clarification_only = true;
@@ -657,7 +669,7 @@ impl Executor for EarlyPlanner {
             && self.1 == RAPID_PREPARATION_ENTRY
             && !clarification_only
             && frozen.planning_feedback["previous_candidate_sha"].is_null()
-            && let Some(reply) = rapid.next_reply(&invocation, &cancel).await
+            && let Some(reply) = rapid.next_reply(&invocation, &cancel, first_question).await
             && let Ok(value) = frozen.compile(reply)
             && !cancel.is_cancelled()
         {

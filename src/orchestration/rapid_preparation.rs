@@ -1,7 +1,7 @@
 //! Bounded, tool-free inference over admitted preparation inputs.
 use super::*;
 use async_trait::async_trait;
-use early_planner::{RapidPreparation, Reply};
+use early_planner::{RapidPreparation, Reply, first_terminology_question};
 use serde::Deserialize;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -137,6 +137,7 @@ impl RapidPreparation {
         &self,
         invocation: &Invocation,
         cancel: &CancellationToken,
+        first_question: bool,
     ) -> Option<Reply> {
         let mut sources =
             BTreeMap::from([("original".into(), invocation.inputs["question"].as_str()?)]);
@@ -175,8 +176,15 @@ impl RapidPreparation {
         if input.to_string().len() > 8192 {
             return None;
         }
+        if first_question && let Some(reply) = first_terminology_question(sources["original"]) {
+            return Some(reply);
+        }
         let result = async {
-            let route = self.answer(ROUTE, &input, 8, cancel).await?;
+            let route = if first_question {
+                "ASK".into()
+            } else {
+                self.answer(ROUTE, &input, 8, cancel).await?
+            };
             match route.trim() {
                 "ASK" => {
                     let raw = self.answer(ASK, &input, 240, cancel).await?;
