@@ -306,16 +306,26 @@ function renderChecklist(plan:Checklist,value:Alignment):HTMLElement{
  card.append(element('h2','','任务清单'));
  const {basis,coverage}=value;
  const goal=element('section','checklist-goal');goal.append(element('h3','','Goal 与交付物'));
+ if(basis.purpose)goal.append(element('p','goal-purpose',basis.purpose));
  const facts=element('dl','checklist-facts');
  const fact=(label:string,items:(string|null)[])=>{const visible=items.filter((item):item is string=>Boolean(item));if(visible.length)facts.append(element('dt','',label),element('dd','',visible.join('；')));};
- fact('用途',[basis.purpose]);fact('面向谁',[basis.audience]);fact('交付物',basis.deliverables);fact('研究范围',basis.scope);
+ fact('交付物',basis.deliverables);fact('面向谁',[basis.audience]);fact('研究范围',basis.scope);
  fact('限制',basis.constraints);fact('范围以外',basis.non_goals);fact('假设',basis.assumptions);fact('未决事项',basis.unknowns.map(x=>x.missing+' · '+x.impact));
  goal.append(facts);card.append(goal);
 
+ const name=(id:string)=>workNames[id]||id;
+ const criteria=element('div','checklist-criteria');
+ for(const requirement of basis.requirements){
+  const row=element('section','quality-item');row.append(element('h4','',requirement.id+' · '+requirement.result));
+  const mapping=coverage.requirements.find(entry=>entry.requirement_id===requirement.id);
+  const facts=element('dl','checklist-facts');facts.append(element('dt','','达标条件'),element('dd','',requirement.completion));
+  if(mapping){facts.append(element('dt','','承接步骤'),element('dd','',mapping.work_nodes.map(name).join('、')),element('dt','','核对产物'),element('dd','',outputNames[mapping.output]||mapping.output),element('dt','','验证器'),element('dd','',checkNames[mapping.check]||mapping.check));}
+  row.append(facts);criteria.append(row);
+ }
+ card.append(element('h3','','逐项目标验收'),criteria);
  const {nodes,outputs,checks}=plan.proposal;
  const work=Object.keys(nodes).filter(id=>id!=='align'&&id!=='approve');
  const ids=new Map(work.map((id,index)=>[id,'step'+index]));
- const name=(id:string)=>workNames[id]||id;
  const produced=(id:string)=>Object.entries(outputs).filter(([,out])=>out.node_id===id).map(([alias])=>outputNames[alias]||alias);
  const graph=element('figure','checklist-graph');
  const diagram=['flowchart LR'];
@@ -342,15 +352,6 @@ function renderChecklist(plan:Checklist,value:Alignment):HTMLElement{
  }
  card.append(element('h3','','步骤与产物详情'),tasks);
 
- const criteria=element('div','checklist-criteria');
- for(const requirement of basis.requirements){
-  const row=element('section','quality-item');row.append(element('h4','',requirement.id+' · '+requirement.result));
-  const mapping=coverage.requirements.find(entry=>entry.requirement_id===requirement.id);
-  const facts=element('dl','checklist-facts');facts.append(element('dt','','达标条件'),element('dd','',requirement.completion));
-  if(mapping){facts.append(element('dt','','承接步骤'),element('dd','',mapping.work_nodes.map(name).join('、')),element('dt','','核对产物'),element('dd','',outputNames[mapping.output]||mapping.output),element('dt','','验证器'),element('dd','',checkNames[mapping.check]||mapping.check));}
-  row.append(facts);criteria.append(row);
- }
- card.append(element('h3','','逐项目标验收'),criteria);
  const verifiers=element('div','checklist-verifiers');
  for(const [id,check] of Object.entries(checks)){
   const row=element('details','checklist-step');const phase=check.phase==='plan'?'计划校验':'成果验收';
@@ -471,8 +472,8 @@ function renderPreparation(data:View,id:string){
  if(approval&&data.task_list&&alignment){
   const plan=data.task_list;
   main.append(renderChecklist(plan,alignment));
-  const actions=element('section','status-card preparation-actions'),errors=element('div');
-  actions.append(element('p','muted','确认后开始执行这份任务清单。'),errors);
+  const actions=element('section','status-card preparation-actions'),errors=element('div','confirmation-error');
+  actions.append(element('p','muted','确认后开始执行这份任务清单。'));
   const confirm=button('开始执行','primary',()=>{void (async()=>{
    const gen=generation;confirm.disabled=true;errors.replaceChildren();
    const revision=snapshot.revision;
@@ -484,7 +485,7 @@ function renderPreparation(data:View,id:string){
    }catch(err){if(gen===generation)notice(errors,errorText(err));}
    finally{confirm.disabled=false;}
   })();});
-  actions.append(confirm);main.append(actions);return;
+  actions.append(confirm,errors);main.append(actions);return;
  }
  if(question&&snapshot.status==='waiting'){prepareQuestion(main,id,data,question);return;}
  const checking=snapshot.current_state==='planning';
@@ -521,13 +522,14 @@ function goalDetail(data:View,id:string){
  const heading=element('section','research-heading');heading.append(element('p','eyebrow','研究问题'),element('h1','',titleOf(snapshot.inputs.question)));
  const original=element('details','question-full');original.append(element('summary','','完整问题与研究范围'),element('pre','',snapshot.inputs.question+'\n\n研究范围：'+snapshot.inputs.scope));heading.append(original);if(goal.spec.parent_goal_id)heading.append(link('查看前次研究','/research/'+encodeURIComponent(goal.spec.parent_goal_id),'back-link'));main.append(heading);
  const early=goal.spec.profile_ref==='inquiry-article@4'||goal.spec.profile_ref==='inquiry-article@5';
- const status=element('section','status-card '+snapshot.status),row=element('div','status-row');
+ const status=element('section','status-card '+snapshot.status),row=element('div','status-row goal-status-row');
  const checkFailed=snapshot.status==='failed'&&(snapshot.progress.phase==='goal_checking'||goal.nodes.review?.status==='failed');
  const stopUnknown=(goal.stop?.stop_unknown_runs?.length??0)>0;
  const label=element('strong','',early&&snapshot.status==='running'&&snapshot.current_state==='clarifying'?'正在判断是否需要补充':early&&snapshot.status==='running'&&snapshot.current_state==='planning'?'正在校验研究计划':runStatusLabel(snapshot.status,checkFailed,stopUnknown));
  label.setAttribute('role','status');row.append(label);
- if(!terminal.has(snapshot.status)&&snapshot.status!=='cancelling')row.append(button('停止研究','quiet danger',()=>void requestCancel(id)));
- row.append(button('刷新','quiet',()=>void load(id,true)));status.append(row);
+ const controls=element('div','status-controls');
+ if(!terminal.has(snapshot.status)&&snapshot.status!=='cancelling')controls.append(button('停止研究','quiet danger',()=>void requestCancel(id)));
+ controls.append(button('刷新','quiet',()=>void load(id,true)));row.append(controls);status.append(row);
  if(snapshot.status==='cancelling')status.append(element('p','muted','停止请求已受理，尚在等待实际停止确认。'));
  if(snapshot.status==='not_met')status.append(element('p','muted','执行已结束，文章仍未满足全部必需要求。已有文章、资料和缺口均保留。'));
  if(snapshot.status==='stopped')status.append(button('继续这项研究','primary',()=>void requestResume(id)));

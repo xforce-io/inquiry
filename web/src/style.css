@@ -99,7 +99,9 @@
 @media(prefers-reduced-motion:reduce){*{animation:none!important;scroll-behavior:auto!important}}
 
 /* Version-bound article quality */
-.version-tabs{display:flex;gap:0.75rem;margin-bottom:1.5rem}.quality-results{margin-top:2rem;border-top:1px solid currentColor;padding-top:1.5rem}.quality-item{padding:0.75rem 0}.quality-message{white-space:pre-wrap;overflow-wrap:anywhere}.quality-item.fail h3,.quality-item.error h3{color:#9e412e}
+.version-tabs{display:flex;gap:8px;margin-bottom:1.5rem}
+.version-tabs>button{min-height:44px;padding:9px 14px;border-radius:8px;font-size:13px;line-height:1.5}
+.quality-results{margin-top:2rem;border-top:1px solid currentColor;padding-top:1.5rem}.quality-item{padding:0.75rem 0}.quality-message{white-space:pre-wrap;overflow-wrap:anywhere}.quality-item.fail h3,.quality-item.error h3{color:#9e412e}
 
 .execution-diagnostics{margin-top:2rem;padding-top:1rem;border-top:1px solid var(--line)}.execution-diagnostics>a{display:inline-block;margin:.5rem 0 .5rem 1rem}.diagnostic-event{font-family:monospace;font-size:.8rem;overflow-wrap:anywhere}
 .report-body .article-quote{margin:1.2em 0;padding:.1em 0 .1em 1em;border-left:3px solid var(--line)}.report-body .article-quote p:last-child{margin-bottom:0}
@@ -110,16 +112,19 @@
 .clarification-card+.status-card{margin-top:16px}
 .preparation-page{max-width:1020px}
 .preparation-question .clarification-reason,.preparation-history .clarification-reason{white-space:pre-line;overflow-wrap:anywhere;font-size:14px;color:#374a34;line-height:1.65}
-.preparation-checklist .goal-alignment{margin-top:18px;padding:16px}
-.preparation-steps{padding-left:1.5em}
-.preparation-steps li{padding:8px 0;border-bottom:1px solid #e8eddf}
-.preparation-steps p{margin:4px 0}
+.preparation-checklist>h3{margin:26px 0 10px}
 .preparation-actions{margin-top:18px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.preparation-actions>p{margin:0;flex:1 1 180px}
+.preparation-actions>.confirmation-error{flex-basis:100%}
+.confirmation-error:empty{display:none}
+.confirmation-error>.notice{margin:0}
 .checklist-goal{padding:16px 18px;background:#f0f2e8;border:1px solid #e1e6d8;border-radius:12px}
+.checklist-goal h3{margin:0 0 8px}
+.checklist-goal .goal-purpose{margin:0 0 12px;font-size:16px;font-weight:550;overflow-wrap:anywhere}
 .checklist-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 16px;margin:10px 0 0;font-size:13px;line-height:1.55}
 .checklist-facts dt{color:#637358}.checklist-facts dd{margin:0;overflow-wrap:anywhere}
 .checklist-graph{margin:0}.checklist-graph img{display:block;max-width:none;width:auto}.checklist-graph .diagram-viewport{overflow:auto;border:1px solid #e3e8da;border-radius:10px;padding:12px}
-.preparation-steps{padding:0}.checklist-step{border-top:1px solid #e8eddf;padding:10px 0}.checklist-step summary{cursor:pointer;font-weight:550}.checklist-step code{overflow-wrap:anywhere}
+.checklist-step{border-top:1px solid #e8eddf;padding:10px 0}.checklist-step summary{cursor:pointer;font-weight:550}.checklist-step code{overflow-wrap:anywhere}
 .checklist-criteria h4{margin-bottom:5px}.checklist-criteria h4,.checklist-criteria dd{overflow-wrap:anywhere}
 
 .intent-understanding{margin:12px 0 18px;padding:12px 16px;background:#f0f2e8;border-radius:10px;overflow-wrap:anywhere}
@@ -127,5 +132,17 @@
 .preparation-question .intent-question{margin:12px 0 6px;font-size:17px;font-weight:600}
 .intent-choices{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.intent-choices:empty,.intent-choices[hidden]{display:none}
 .intent-choices .quiet{max-width:100%;text-align:left;white-space:normal}
-.intent-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:10px;margin-top:12px}
+.intent-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:10px;margin-top:12px}
+.preparation-question .intent-actions>button{min-height:44px;margin:0;padding:10px 16px;border-radius:10px;font-size:13px;line-height:1.5}
+.goal-status-row{flex-wrap:wrap;gap:12px}
+.status-controls{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.status-controls>button{min-height:44px}
+@media(max-width:650px){
+ .checklist-graph img{max-height:380px}
+}
+@media(max-width:420px){
+ .form-bottom{flex-direction:column;align-items:stretch;gap:12px}
+ .form-bottom p{font-size:12px}
+ .preparation-actions .primary{width:100%}
+}
 .preparation-history summary{cursor:pointer;font-weight:600}
